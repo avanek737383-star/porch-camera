@@ -1,6 +1,21 @@
-# Porch Camera — SMS-Login Public Page Design
-Dec 21, 2026. For Laura (Mom): no Ring subscription, no Tailscale install, no vendor app.
+# Porch Camera — Design
+Dec 21, 2026.
 
+## Decision update (Dec 21, 2026, 8:22 PM EST): tailnet-only, SMS dormant
+Andrew chose tailnet-only simplicity over the public SMS-login page.
+The SMS login was built and proven live Dec 21, 2026 (real code texted,
+signed in on his phone), then deliberately retired behind
+`AUTH_MODE=sms` in v0.2.0. Default `AUTH_MODE=tailnet`: no login/code,
+service binds localhost behind Tailscale Serve
+(https://nucwol3-ssd.taile72a68.ts.net:8500/), tailnet membership is the
+auth. Tradeoff accepted: Mom/family access means a tailnet invite +
+Tailscale install on their devices, instead of a public bookmark + SMS
+code. No public endpoint, no Tunnel/DNS, no per-code cost. The SMS
+design below is preserved so it can be re-enabled with one env change.
+Camera: Tapo C206 ordered via Amazon gift card Dec 21, arrives Wed
+Dec 23, 2026; Frigate/go2rtc wiring still to come.
+
+---
 ## Goal
 A bookmarkable page (e.g. porch.<domain>) where allowlisted family members log in with an SMS code and see the live porch feed + recent event clips. Camera is a cheap plug-in WiFi pan/tilt indoor cam (Tapo C200 $21.99 / C207 $24.99, RTSP+ONVIF verified) inside a front window, angled to the side. No doorbell swap, no wall work.
 

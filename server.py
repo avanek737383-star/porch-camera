@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Porch Camera: SMS-login page + (stub) live feed.
+"""Porch Camera page + (stub) live feed.
 
 Config via environment (see .env.example). Real values live in a
-server-side env file, never in the repo. SMS_MODE=dry-run logs codes
-instead of sending (prototype default); SMS_MODE=twilio sends for real
-via raw Programmable SMS.
+server-side env file, never in the repo.
+
+AUTH_MODE=tailnet (default, chosen Dec 21, 2026): no login/code. The
+service binds localhost and is only reachable via Tailscale Serve, so
+tailnet membership is the authentication. AUTH_MODE=sms re-enables the
+allowlist SMS-code login (proven live Dec 21, 2026, now dormant);
+SMS_MODE=dry-run then logs codes, SMS_MODE=twilio sends for real via
+raw Programmable SMS.
 
 Stream: /stream is a stub until the camera arrives. When Frigate/go2rtc
-is up, set GO2RTC_URL and /stream proxies it (auth required either way).
+is up, set GO2RTC_URL and /stream proxies it (gated by AUTH_MODE).
 """
 import base64
 import html
@@ -23,6 +28,9 @@ from auth import Auth, normalize_phone
 BASE = os.path.dirname(os.path.abspath(__file__))
 HOST = os.environ.get("PORCH_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORCH_PORT", "8134"))
+AUTH_MODE = os.environ.get("AUTH_MODE", "tailnet").strip().lower()
+if AUTH_MODE not in ("tailnet", "sms"):
+    AUTH_MODE = "sms"  # fail closed on a typo
 SMS_MODE = os.environ.get("SMS_MODE", "dry-run")
 GO2RTC_URL = os.environ.get("GO2RTC_URL", "")
 COOKIE = "porch_session"
@@ -123,9 +131,15 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 version = "unknown"
             return self._send(200, json.dumps(
-                {"ok": True, "version": version, "sms_mode": SMS_MODE,
+                {"ok": True, "version": version, "auth_mode": AUTH_MODE,
+                 "sms_mode": SMS_MODE if AUTH_MODE == "sms" else "dormant",
                  "stream": "go2rtc" if GO2RTC_URL else "stub"}), "application/json")
         if path == "/":
+            if AUTH_MODE == "tailnet":
+                body = ("<h1>Porch Camera</h1><p>Tailnet access — "
+                        "no sign-in code needed.</p>"
+                        "<div class='stub'>Live feed coming soon — camera not installed yet.</div>")
+                return self._send(200, PAGE.format(body=body))
             user = self._user()
             if user:
                 body = (f"<h1>Porch Camera</h1><p>Hi {html.escape(user['name'])}.</p>"
@@ -140,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
                         "<button>Text me a code</button></form>")
             return self._send(200, PAGE.format(body=body))
         if path == "/stream":
-            if not self._user():
+            if AUTH_MODE != "tailnet" and not self._user():
                 return self._send(401, "login required", "text/plain")
             if not GO2RTC_URL:
                 return self._send(503, "camera not installed yet (stub)", "text/plain")
@@ -176,6 +190,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
+        if AUTH_MODE == "tailnet" and path in ("/request-code", "/verify"):
+            return self._send(404, "SMS login disabled (tailnet mode)", "text/plain")
         form = self._form()
         if path == "/request-code":
             phone = form.get("phone", "")
@@ -208,5 +224,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"porch-camera on {HOST}:{PORT} sms_mode={SMS_MODE}", flush=True)
+    sms_note = SMS_MODE if AUTH_MODE == "sms" else "dormant (tailnet mode)"
+    print(f"porch-camera on {HOST}:{PORT} auth_mode={AUTH_MODE} sms_mode={sms_note}",
+          flush=True)
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
