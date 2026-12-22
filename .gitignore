@@ -1,0 +1,5 @@
+porch.env
+*.db
+__pycache__/
+server.log
+server-error.log

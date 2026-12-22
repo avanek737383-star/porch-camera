@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+name="Porch Camera Service"
+description="SMS-login porch camera page (tailnet prototype; feed stubbed)"
+command="/usr/bin/python3"
+command_args="-u /home/avanek/porch-camera/server.py"
+command_user="avanek:avanek"
+directory="/home/avanek/porch-camera"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=10
+respawn_period=60
+output_log="/home/avanek/porch-camera/server.log"
+error_log="/home/avanek/porch-camera/server-error.log"
+
+depend() {
+    need net
+    after tailscale
+}
+
+start_pre() {
+    set -a
+    . /home/avanek/porch-camera/porch.env
+    set +a
+}
