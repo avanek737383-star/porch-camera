@@ -103,9 +103,34 @@ def main():
                   f"({CRED_FILE}); re-checking every 10s", flush=True)
             announced = True
         time.sleep(10)
-    write_config(creds)
-    print("go2rtc starting (127.0.0.1:1984, video-only)", flush=True)
-    os.execv(BINARY, [BINARY, "-config", CONFIG_FILE])
+    # Supervise go2rtc and restart it when camera.env changes, so a
+    # password rotation (set_camera_password.py) takes effect within
+    # ~5 seconds with no manual service restart.
+    while True:
+        write_config(creds)
+        try:
+            mtime = os.path.getmtime(CRED_FILE)
+        except OSError:
+            mtime = 0
+        print("go2rtc starting (127.0.0.1:1984, video-only)", flush=True)
+        proc = subprocess.Popen([BINARY, "-config", CONFIG_FILE])
+        while proc.poll() is None:
+            time.sleep(5)
+            try:
+                if os.path.getmtime(CRED_FILE) != mtime:
+                    print("camera.env changed; restarting go2rtc", flush=True)
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    break
+            except OSError:
+                pass
+        creds = read_credentials()
+        while not credential_ready(creds):
+            time.sleep(10)
+            creds = read_credentials()
 
 
 if __name__ == "__main__":
