@@ -10,8 +10,10 @@ the camera or change settings, and that is enforced on the server for
 every control/settings request (hiding buttons is not the security).
 AUTH_MODE=tailnet: no login/code, localhost behind Tailscale Serve.
 
-Stream: /stream is a stub until the camera is wired. When Frigate/go2rtc
-is up, set GO2RTC_URL and /stream proxies it after auth. Camera control
+Stream: /stream is a stub until the camera password is filled in.
+GO2RTC_URL may be set ahead of time; it only takes effect once
+go2rtc/camera.env holds a real password, so the stub stays honest
+until then. The go2rtc feed is video-only (audio stripped). Camera control
 similarly forwards to PORCH_CONTROL_URL when set; until then an admin
 control attempt honestly returns 503 instead of pretending it moved.
 """
@@ -35,6 +37,28 @@ if AUTH_MODE not in ("tailnet", "sms"):
 SMS_MODE = os.environ.get("SMS_MODE", "dry-run")
 GO2RTC_URL = os.environ.get("GO2RTC_URL", "")
 CONTROL_URL = os.environ.get("PORCH_CONTROL_URL", "")
+CAMERA_ENV = os.environ.get(
+    "PORCH_CAMERA_ENV", os.path.join(BASE, "go2rtc", "camera.env"))
+_CAMERA_PLACEHOLDERS = {"", "REPLACE_ME", "CHANGE_ME", "placeholder"}
+
+
+def camera_credential_ready():
+    """True once camera.env holds a real password (not the placeholder)."""
+    try:
+        with open(CAMERA_ENV) as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("CAMERA_PASSWORD="):
+                    value = line.split("=", 1)[1].strip().strip("'\"")
+                    return value not in _CAMERA_PLACEHOLDERS
+    except OSError:
+        pass
+    return False
+
+
+def effective_go2rtc_url():
+    """GO2RTC_URL, but only once the camera credential is present."""
+    return GO2RTC_URL if (GO2RTC_URL and camera_credential_ready()) else ""
 COOKIE = "porch_session"
 CONTROL_ACTIONS = ("pan_left", "pan_right", "pan_up", "pan_down",
                    "pan_home", "zoom_in", "zoom_out")
@@ -160,7 +184,7 @@ document.getElementById('settingsForm').addEventListener('submit',ev=>{
 
 
 def feed_html():
-    if GO2RTC_URL:
+    if effective_go2rtc_url():
         return "<img class='feed' src='/stream' alt='Live porch camera feed'>"
     return ("<div class='stub'>Live feed coming soon — camera not installed yet.</div>")
 
@@ -290,7 +314,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {
                 "ok": True, "version": version, "auth_mode": AUTH_MODE,
                 "sms_mode": SMS_MODE if AUTH_MODE == "sms" else "dormant",
-                "stream": "go2rtc" if GO2RTC_URL else "stub",
+                "stream": "go2rtc" if effective_go2rtc_url() else "stub",
                 "allowlist": {"viewers": roles.count("viewer"),
                               "admins": roles.count("admin")}})
         if path == "/":
@@ -311,14 +335,34 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/stream":
             if AUTH_MODE != "tailnet" and not self._user():
                 return self._send(401, "login required", "text/plain")
-            if not GO2RTC_URL:
+            stream_url = effective_go2rtc_url()
+            if not stream_url:
                 return self._send(503, "camera not installed yet (stub)", "text/plain")
             try:
-                with urllib.request.urlopen(GO2RTC_URL, timeout=10) as resp:
-                    return self._send(200, resp.read(),
-                                      resp.headers.get("Content-Type", "application/octet-stream"))
+                resp = urllib.request.urlopen(stream_url, timeout=10)
             except Exception as exc:  # noqa: BLE001
                 return self._send(502, f"stream unavailable: {exc}", "text/plain")
+            # Relay the MJPEG feed chunk by chunk; it never ends, so
+            # buffering the whole body would hang the page forever.
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             resp.headers.get("Content-Type",
+                                              "application/octet-stream"))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            try:
+                while True:
+                    chunk = resp.read1(65536) if hasattr(resp, "read1") \
+                        else resp.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                resp.close()
         if path == "/api/viewers":
             if not self._require_user():
                 return

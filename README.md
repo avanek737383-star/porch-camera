@@ -48,9 +48,20 @@ codes a month costs well under $1/month.
 
 ## Status
 
+v0.3.1 (Dec 23, 2026): go2rtc installed on the NUC, localhost-only
+(127.0.0.1:1984) and video-only - the RTSP sources pull only the
+video track (#video) and the portal consumes MJPEG, which has no
+audio track, so conversations cannot ride the feed. Tapo Care/cloud
+skipped, no microSD, Local Recording and Record Sound off. The
+camera password lives only in go2rtc/camera.env (mode 600,
+gitignored); while it is still the placeholder the portal keeps its
+honest stub, and filling it in activates the feed within ~10 seconds
+with no restart. PTZ still honestly returns 503 until the ONVIF
+control service is wired.
+
 v0.3.0 (Dec 23, 2026): SMS portal re-enabled with view-only family
 roles, a single admin, live viewer counter/people panel, and persistent
-visit totals. Feed and PTZ remain stubbed until the camera is wired;
+visit totals. Feed was stubbed at that point (see v0.3.1);
 admin control honestly returns 503 until `PORCH_CONTROL_URL` is set,
 and settings already persist server-side.
 

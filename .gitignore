@@ -4,3 +4,7 @@ porch.env.bak*
 __pycache__/
 server.log
 server-error.log
+go2rtc/camera.env
+go2rtc/go2rtc.yaml
+go2rtc/bin/
+go2rtc/*.log

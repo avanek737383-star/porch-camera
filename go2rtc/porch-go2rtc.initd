@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+name="Porch Camera go2rtc"
+description="go2rtc for porch camera (localhost-only, video-only; waits for camera password)"
+command="/usr/bin/python3"
+command_args="-u /home/avanek/porch-camera/go2rtc/run_go2rtc.py"
+command_user="avanek:avanek"
+directory="/home/avanek/porch-camera/go2rtc"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=10
+respawn_period=60
+output_log="/home/avanek/porch-camera/go2rtc/go2rtc.log"
+error_log="/home/avanek/porch-camera/go2rtc/go2rtc-error.log"
+
+depend() {
+    need net
+    before porch-camera
+}
