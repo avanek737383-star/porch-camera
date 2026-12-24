@@ -4,11 +4,15 @@
 Config via environment (see .env.example). Real values live in a
 server-side env file, never in the repo.
 
-AUTH_MODE=sms: allowlist SMS-code login. Every allowlisted person is a
-viewer by default; only an explicit {"role": "admin"} profile may pan
-the camera or change settings, and that is enforced on the server for
-every control/settings request (hiding buttons is not the security).
-AUTH_MODE=tailnet: no login/code, localhost behind Tailscale Serve.
+Route-based access (Andrew's design):
+- Public Funnel route: SMS-code login for allowlisted *viewers* only.
+  The admin profile is excluded entirely -- entering that number gets
+  the same generic response and no code. View-only for everyone.
+- Tailnet Serve route: no SMS verification at all. Tailnet membership
+  is the protection, and the tailnet visitor is the admin (pan/settings).
+The route is distinguished server-side by the Tailscale-Funnel-Request
+marker Funnel adds; the app binds loopback so Serve/Funnel is the only
+way in. AUTH_MODE=tailnet additionally disables the public SMS path.
 
 Stream: /stream is a stub until the camera password is filled in.
 GO2RTC_URL may be set ahead of time; it only takes effect once
@@ -21,6 +25,7 @@ import base64
 import html
 import json
 import os
+import secrets
 import urllib.parse
 import urllib.request
 from http import cookies
@@ -86,6 +91,35 @@ AUTH = Auth(
     os.environ.get("PORCH_SECRET", "dev-only-change-me"),
     load_allowlist(),
 )
+
+
+def _tailnet_token():
+    """Server-held token for the implicit tailnet-admin session.
+
+    Stored mode-600 beside the DB, never sent to a browser. Presence and
+    visit counting key off it exactly like a normal session."""
+    path = os.environ.get("PORCH_TAILNET_TOKEN_FILE",
+                          os.path.join(BASE, ".tailnet-session"))
+    try:
+        token = open(path).read().strip()
+        if token:
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(32)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(token)
+    except OSError:
+        pass
+    return token
+
+
+TAILNET_TOKEN = _tailnet_token()
+_admin_phone, _admin_profile = AUTH.admin_profile()
+if _admin_phone:
+    AUTH.ensure_session(TAILNET_TOKEN, _admin_phone)
 
 
 def send_sms(to_phone, code):
@@ -300,16 +334,28 @@ class Handler(BaseHTTPRequestHandler):
                 return xff
         return peer
 
-    def _token(self):
+    def _cookie_token(self):
         jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
         morsel = jar.get(COOKIE)
         return morsel.value if morsel else None
 
+    def _token(self):
+        return TAILNET_TOKEN if not self._is_funnel() else self._cookie_token()
+
     def _user(self):
-        return AUTH.session_user(self._token())
+        if not self._is_funnel():
+            phone, profile = AUTH.admin_profile()
+            return {"phone": phone or "", "name": profile["name"],
+                    "role": "admin", "created": 0}
+        if AUTH_MODE != "sms":
+            return None
+        user = AUTH.session_user(self._cookie_token())
+        if user and user["role"] == "admin":
+            return None  # admin profile excluded from the public route
+        return user
 
     def _require_user(self):
-        user = self._user() if AUTH_MODE == "sms" else None
+        user = self._user()
         if not user:
             self._json(401, {"ok": False, "error": "login required"})
         return user
@@ -371,10 +417,6 @@ class Handler(BaseHTTPRequestHandler):
                 "allowlist": {"viewers": roles.count("viewer"),
                               "admins": roles.count("admin")}})
         if path == "/":
-            if AUTH_MODE == "tailnet":
-                body = ("<h1>Porch Camera</h1><p>Tailnet access — "
-                        "no sign-in code needed.</p>" + feed_html())
-                return self._send(200, PAGE.format(body=body))
             user = self._user()
             if user:
                 return self._send(200, PAGE.format(body=viewer_body(user, public=self._is_funnel())))
@@ -386,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
                     "<button class='wide'>Text me a code</button></form>")
             return self._send(200, PAGE.format(body=body))
         if path == "/stream":
-            if AUTH_MODE != "tailnet" and not self._user():
+            if not self._user():
                 return self._send(401, "login required", "text/plain")
             stream_url = effective_go2rtc_url()
             if not stream_url:
@@ -428,8 +470,11 @@ class Handler(BaseHTTPRequestHandler):
             settings.update(AUTH.get_settings())
             return self._json(200, {"ok": True, "settings": settings})
         if path == "/logout":
-            AUTH.leave(self._token())
-            AUTH.revoke(self._token())
+            if self._is_funnel():
+                AUTH.leave(self._cookie_token())
+                AUTH.revoke(self._cookie_token())
+            else:
+                AUTH.leave(TAILNET_TOKEN)
             return self._send(302, "", extra={
                 "Location": "/",
                 "Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"})
@@ -440,12 +485,6 @@ class Handler(BaseHTTPRequestHandler):
             # tailnet mode.
             if self._is_funnel():
                 return self._send(403, "admin is tailnet-only", "text/plain")
-            if AUTH_MODE == "sms":
-                user = self._user()
-                if not user or user["role"] != "admin":
-                    return self._send(403, "admin login required", "text/plain")
-            elif not (self.client_address[0].startswith(("127.", "100."))):
-                return self._send(403, "admin is local-only", "text/plain")
             sessions = AUTH.list_sessions()
             events = AUTH.recent_events(50)
             snap = AUTH.viewer_snapshot()
@@ -467,10 +506,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if AUTH_MODE == "tailnet" and path in (
-                "/request-code", "/verify", "/api/presence", "/api/leave",
-                "/api/control", "/api/settings"):
-            return self._send(404, "SMS login disabled (tailnet mode)", "text/plain")
+        if path in ("/request-code", "/verify"):
+            if not self._is_funnel():
+                return self._send(302, "", extra={"Location": "/"})
+            if AUTH_MODE != "sms":
+                return self._send(404, "SMS login disabled", "text/plain")
         if path == "/api/presence":
             self._json_body()
             if not self._require_user():
@@ -534,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
         form = self._form()
         if path == "/request-code":
             phone = form.get("phone", "")
-            status, code = AUTH.request_code(phone, self._ip())
+            status, code = AUTH.request_code(phone, self._ip(), allow_admin=False)
             if status == "ok":
                 try:
                     send_sms(normalize_phone(phone), code)
@@ -550,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, PAGE.format(body=body))
         if path == "/verify":
             token = AUTH.verify_code(form.get("phone", ""), form.get("code", ""),
-                                     self._ip(), self.headers.get("User-Agent", ""))
+                                     self._ip(), self.headers.get("User-Agent", ""), allow_admin=False)
             if not token:
                 body = ("<h1>That code didn't work</h1><p class='msg'>It may have "
                         "expired or been mistyped.</p><p><a href='/'>Try again</a></p>")

@@ -15,7 +15,8 @@ class ServerMode:
         env = dict(os.environ, PORCH_HOST="127.0.0.1", PORCH_PORT=str(self.port),
                    PORCH_DB=self.tmp, PORCH_SECRET="test-secret",
                    PORCH_ALLOWLIST=allowlist, AUTH_MODE=auth_mode,
-                   SMS_MODE="dry-run", GO2RTC_URL="", PORCH_CONTROL_URL="")
+                   SMS_MODE="dry-run", GO2RTC_URL="", PORCH_CONTROL_URL="",
+                   PORCH_TAILNET_TOKEN_FILE=self.tmp + ".tailnet")
         self.proc = subprocess.Popen(
             [sys.executable, os.path.join(ROOT, "server.py")],
             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -63,13 +64,19 @@ class TestServerModes(unittest.TestCase):
         try:
             status, body = srv.get("/")
             self.assertEqual(status, 200)
-            self.assertIn("no sign-in code needed", body)
             self.assertNotIn("Text me a code", body)
             status, body = srv.get("/stream")  # stub, not 401
             self.assertEqual(status, 503)
             self.assertIn("stub", body)
-            status, _ = srv.post("/request-code")  # SMS dormant: no code path
-            self.assertEqual(status, 404)
+            # Tailnet route needs no SMS verification at all.
+            status, body = srv.post("/request-code")  # 302 to / followed
+            self.assertEqual(status, 200)
+            self.assertNotIn("Check your texts", body)
+            # Public route in tailnet mode: SMS path disabled, login page.
+            funnel = {"Tailscale-Funnel-Request": "?1"}
+            status, body, _ = srv.get_full("/", funnel)
+            self.assertIn("Text me a code", body)
+            self.assertEqual(srv.post("/request-code", headers=funnel)[0], 404)
             status, body = srv.get("/healthz")
             self.assertIn('"auth_mode": "tailnet"', body)
             self.assertIn('"sms_mode": "dormant"', body)
@@ -81,11 +88,13 @@ class TestServerModes(unittest.TestCase):
     def test_sms_mode_still_requires_login(self):
         srv = ServerMode("sms")
         try:
+            # Tailnet route: no SMS, straight in as admin.
             status, body = srv.get("/")
             self.assertEqual(status, 200)
-            self.assertIn("Text me a code", body)
-            status, _ = srv.get("/stream")
-            self.assertEqual(status, 401)
+            self.assertNotIn("Text me a code", body)
+            # Public route: login required for stream.
+            funnel0 = {"Tailscale-Funnel-Request": "?1"}
+            self.assertEqual(srv.get_full("/stream", funnel0)[0], 401)
             status, body = srv.get("/healthz")
             self.assertIn('"auth_mode": "sms"', body)
             # Public Funnel traffic: minimal health, no admin page, and
@@ -95,7 +104,7 @@ class TestServerModes(unittest.TestCase):
             status, body, _ = srv.get_full("/healthz", funnel)
             self.assertEqual(json.loads(body), {"ok": True})
             self.assertEqual(srv.get_full("/admin", funnel)[0], 403)
-            self.assertEqual(srv.get("/admin")[0], 403)  # no admin session
+            self.assertEqual(srv.get("/admin")[0], 200)  # tailnet = admin
             status, body, headers = srv.get_full("/", funnel)
             self.assertEqual(status, 200)
             self.assertIn("Text me a code", body)
@@ -122,23 +131,25 @@ class TestServerModes(unittest.TestCase):
         seed.db.close()
         srv = ServerMode("sms", json.dumps(allow), db=db)
         try:
-            # Unauthenticated: no viewers, no presence, no control.
-            self.assertEqual(srv.get("/api/viewers")[0], 401)
-            self.assertEqual(srv.post_json("/api/presence", {})[0], 401)
-            self.assertEqual(srv.post_json("/api/control", {"action": "pan_left"})[0], 401)
+            # Public unauthenticated: no viewers, no presence, no control.
+            funnel = {"Tailscale-Funnel-Request": "?1",
+                      "X-Forwarded-For": "203.0.113.9"}
+            self.assertEqual(srv.get_full("/api/viewers", funnel)[0], 401)
+            self.assertEqual(srv.post_json("/api/presence", {}, headers=funnel)[0], 401)
+            self.assertEqual(srv.post_json("/api/control", {"action": "pan_left"}, headers=funnel)[0], 401)
             # Viewer page: people counter/panel, view-only, no controls rendered.
-            status, body = srv.get("/", tokens["dad"])
+            status, body, _ = srv.get_full("/", funnel, tokens["dad"])
             self.assertEqual(status, 200)
             self.assertIn("👥", body); self.assertIn("View only", body)
             self.assertIn("Total visits", body)
             self.assertNotIn("data-action", body)
             self.assertNotIn("6165550100", body)
             # Viewer is denied by the server, not just by hidden buttons.
-            self.assertEqual(srv.post_json("/api/control", {"action": "pan_left"}, tokens["dad"])[0], 403)
-            self.assertEqual(srv.post_json("/api/settings", {"night_mode": "on"}, tokens["dad"])[0], 403)
-            self.assertEqual(srv.get("/api/settings", tokens["dad"])[0], 403)
+            self.assertEqual(srv.post_json("/api/control", {"action": "pan_left"}, tokens["dad"], funnel)[0], 403)
+            self.assertEqual(srv.post_json("/api/settings", {"night_mode": "on"}, tokens["dad"], funnel)[0], 403)
+            self.assertEqual(srv.get_full("/api/settings", funnel, tokens["dad"])[0], 403)
             # Presence: Dad counts once; snapshot names him, never his number.
-            status, body = srv.post_json("/api/presence", {}, tokens["dad"])
+            status, body = srv.post_json("/api/presence", {}, tokens["dad"], funnel)
             snap = json.loads(body)
             self.assertEqual((status, snap["active_count"], snap["total_visits"]), (200, 1, 1))
             self.assertEqual(snap["viewers"][0]["name"], "Dad")
@@ -150,20 +161,25 @@ class TestServerModes(unittest.TestCase):
             self.assertEqual(status, 200); self.assertIn('"night_mode": "off"', body)
             status, body = srv.post_json("/api/control", {"action": "pan_left"}, tokens["admin"])
             self.assertEqual(status, 503); self.assertIn("nothing moved", body)
-            # Public Funnel link is view-only even for the admin profile:
-            # no controls rendered, control/settings refused server-side.
-            funnel = {"Tailscale-Funnel-Request": "?1",
-                      "X-Forwarded-For": "203.0.113.9"}
+            # Admin profile is excluded from the public route entirely:
+            # even a valid admin session cookie gets the login page, and
+            # control/settings are refused server-side.
             status, body, _ = srv.get_full("/", funnel, tokens["admin"])
             self.assertEqual(status, 200)
-            self.assertIn("View only on this public link", body)
+            self.assertIn("Text me a code", body)
             self.assertNotIn("data-action", body)
+            # Requesting a code for the admin number publicly: generic
+            # response, no code sent (dry-run would still answer generic).
+            status, body = srv.post("/request-code", b"phone=6165550101",
+                                    headers=funnel)
+            self.assertEqual(status, 200)
+            self.assertIn("If that number is on the list", body)
             self.assertEqual(srv.post_json("/api/control", {"action": "pan_left"},
-                                           tokens["admin"], funnel)[0], 403)
+                                           tokens["admin"], funnel)[0], 401)
             self.assertEqual(srv.post_json("/api/settings", {"night_mode": "on"},
-                                           tokens["admin"], funnel)[0], 403)
+                                           tokens["admin"], funnel)[0], 401)
             self.assertEqual(srv.get_full("/api/settings", funnel,
-                                          tokens["admin"])[0], 403)
+                                          tokens["admin"])[0], 401)
             self.assertEqual(srv.get_full("/admin", funnel, tokens["admin"])[0], 403)
             status, body = srv.get("/healthz")
             self.assertIn('"viewers": 1', body); self.assertIn('"admins": 1', body)

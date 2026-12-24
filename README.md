@@ -52,10 +52,15 @@ The family portal is public over Tailscale Funnel
 (`https://nucwol3-ssd.taile72a68.ts.net:10000/`) so family do not need
 Tailscale; the SMS allowlist is the gate, and the numbers themselves
 stay server-side only (non-allowlisted numbers get the same generic
-response and no code is ever sent). The public link is **view-only
-for everyone, including the admin profile**: control/settings APIs
-refuse Funnel traffic server-side, so pan/settings work only through
-the tailnet route (`:8500`), which stays Andrew's admin door. Hardening for the public route: generic
+response and no code is ever sent). Andrew's late-night security split:
+the **public link is a view-only webcam for allowlisted family/Voice
+viewers only -- the admin profile is excluded from it entirely**
+(entering that number publicly gets the generic response and no code,
+and even a valid admin session cookie is not honored there), while
+the **tailnet link (`:8500`) is the control room**: no SMS verification
+at all, because tailnet membership is the protection, and the tailnet
+visitor is the admin who can pan and change settings. The Service
+Launcher card uses the tailnet link, not the public one. Hardening for the public route: generic
 code-request responses (no allowlist oracle), per-number/per-IP/global
 code rate limits using the Funnel-forwarded source IP, 5 code attempts,
 hashed codes/sessions, HttpOnly Secure SameSite cookies, CSP with
@@ -76,6 +81,9 @@ gitignored); while it is still the placeholder the portal keeps its
 honest stub, and filling it in activates the feed within ~10 seconds
 with no restart. PTZ still honestly returns 503 until the ONVIF
 control service is wired.
+
+v0.3.3 (Dec 23, 2026): route split refined -- public allowlist excludes
+the admin profile entirely, tailnet route needs no SMS and is admin.
 
 v0.3.2 (Dec 23, 2026): public Funnel route with the hardening above;
 Service Launcher card added.

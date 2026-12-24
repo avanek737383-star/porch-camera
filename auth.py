@@ -99,7 +99,7 @@ class Auth:
             q += " AND ip=?"; args.append(ip)
         return self.db.execute(q, args).fetchone()["c"]
 
-    def request_code(self, raw_phone, ip):
+    def request_code(self, raw_phone, ip, allow_admin=True):
         """Returns (status, code_or_None). status: ok|not_allowed|rate_limited|bad_number.
         Caller sends the SMS only on ok. Non-allowlisted never gets a code."""
         phone = normalize_phone(raw_phone)
@@ -107,6 +107,11 @@ class Auth:
             return "bad_number", None
         if phone not in self.allowlist:
             self.audit("code_denied_not_allowlisted", phone, ip)
+            return "not_allowed", None
+        if not allow_admin and self.allowlist[phone]["role"] == "admin":
+            # Public route excludes the admin profile entirely: same
+            # generic response, no code ever sent.
+            self.audit("code_denied_admin_public", phone, ip)
             return "not_allowed", None
         now = self.now()
         if (self._count("code_sent", now - 3600, phone=phone) >= PER_NUMBER_HOUR
@@ -123,10 +128,13 @@ class Auth:
         self.audit("code_sent", phone, ip)
         return "ok", code
 
-    def verify_code(self, raw_phone, code, ip, ua=""):
+    def verify_code(self, raw_phone, code, ip, ua="", allow_admin=True):
         """Returns session token or None."""
         phone = normalize_phone(raw_phone)
         if not phone or phone not in self.allowlist:
+            return None
+        if not allow_admin and self.allowlist[phone]["role"] == "admin":
+            self.audit("verify_denied_admin_public", phone, ip)
             return None
         row = self.db.execute("SELECT * FROM codes WHERE phone=?", (phone,)).fetchone()
         if not row or self.now() > row["expires"] or row["attempts"] >= CODE_MAX_ATTEMPTS:
@@ -160,6 +168,29 @@ class Auth:
             return None  # removed from allowlist: session dies immediately
         return {"phone": row["phone"], "name": profile["name"],
                 "role": profile["role"], "created": row["created"]}
+
+    def admin_profile(self):
+        for phone, profile in self.allowlist.items():
+            if profile["role"] == "admin":
+                return phone, profile
+        return None, {"name": "Andrew", "role": "admin"}
+
+    def ensure_session(self, token, phone):
+        """Create/refresh a session row for a server-held token (the
+        tailnet implicit-admin session). Token itself stays server-side
+        in a mode-600 file; only its hash is stored here."""
+        if not token or phone not in self.allowlist:
+            return False
+        now = self.now()
+        with self._lock:
+            self.db.execute(
+                "INSERT OR REPLACE INTO sessions"
+                "(token_hash,phone,name,created,expires,ip,ua) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (self._hash(token), phone, self.allowlist[phone]["name"],
+                 now, now + SESSION_TTL, "tailnet", "tailnet-implicit"))
+            self.db.commit()
+        return True
 
     def heartbeat(self, token, ip=None, ua=""):
         """Record presence for an authenticated session; return snapshot.
