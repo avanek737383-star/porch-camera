@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+name="Porch Camera PTZ"
+description="ONVIF PTZ bridge for porch camera (127.0.0.1 only; portal enforces tailnet admin)"
+command="/usr/bin/python3"
+command_args="-u /home/avanek/porch-camera/ptz/onvif_ptz.py"
+command_user="avanek:avanek"
+directory="/home/avanek/porch-camera/ptz"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=10
+respawn_period=60
+output_log="/home/avanek/porch-camera/ptz/ptz.log"
+error_log="/home/avanek/porch-camera/ptz/ptz-error.log"
+
+depend() {
+    need net
+    before porch-camera
+}

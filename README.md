@@ -79,8 +79,7 @@ skipped, no microSD, Local Recording and Record Sound off. The
 camera password lives only in go2rtc/camera.env (mode 600,
 gitignored); while it is still the placeholder the portal keeps its
 honest stub, and filling it in activates the feed within ~10 seconds
-with no restart. PTZ still honestly returns 503 until the ONVIF
-control service is wired.
+with no restart. PTZ is wired in v0.3.6 (below).
 
 v0.3.3 (Dec 23, 2026): route split refined -- public allowlist excludes
 the admin profile entirely, tailnet route needs no SMS and is admin.
@@ -111,3 +110,16 @@ playlists and segments proxied by this app after SMS auth, so go2rtc
 stays localhost-only), and MJPEG `/stream` as the last-resort
 fallback. Public remains view-only; WebRTC signaling is refused on
 the public route entirely.
+
+
+## ONVIF PTZ (v0.3.6)
+
+Admin pan/tilt/home works on the tailnet route only. The portal
+forwards accepted admin actions to a localhost-only ONVIF bridge
+(ptz/onvif_ptz.py, 127.0.0.1:8137, OpenRC porch-ptz) that reads the
+camera account from go2rtc/camera.env at request time, so password
+rotation needs no restart and credentials are never logged. Tapo
+quirks handled: service path /onvif/service, no Zoom element in pan
+moves (it faults), PT1S timeout, and HomeSupported=false so home is
+an absolute move to center. The camera has no ONVIF zoom; zoom
+buttons honestly report that instead of pretending.
