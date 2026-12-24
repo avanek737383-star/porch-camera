@@ -150,7 +150,7 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Porch Camera</title>
 <style>
 body{{font-family:system-ui,sans-serif;margin:0;background:#0b1220;color:#e8eef7;
-display:flex;min-height:100vh;align-items:center;justify-content:center;padding:1rem;box-sizing:border-box}}
+display:flex;min-height:100vh;align-items:flex-start;justify-content:center;padding:5.25rem 1rem 1rem;box-sizing:border-box}}
 .card{{background:#131d31;padding:1.5rem;border-radius:16px;max-width:34rem;width:100%;box-sizing:border-box}}
 h1{{font-size:1.4rem;margin:0}} p{{color:#9fb2cc;line-height:1.5}}
 input,select{{width:100%;box-sizing:border-box;padding:.8rem;font-size:1.1rem;border-radius:10px;
@@ -161,14 +161,14 @@ button.wide{{width:100%}} button.secondary{{background:#24365a}}
 .msg{{color:#fbbf24}} .stub{{background:#0b1220;border:1px dashed #2b3c5c;border-radius:12px;
 padding:3rem 1rem;text-align:center;color:#9fb2cc}}
 .feed{{width:100%;border-radius:12px;background:#000;display:block}}
-a{{color:#93c5fd}} .topbar{{display:flex;align-items:center;justify-content:space-between;gap:1rem}}
-.people{{position:relative;background:#24365a;border-radius:999px;padding:.55rem .8rem;font-size:1.05rem}}
+a{{color:#93c5fd}} .topbar{{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;filter:none}} .topbar h1{{flex:1 1 auto;min-width:0}}
+.people{{position:relative;flex:0 0 auto;background:#24365a;border-radius:999px;padding:.55rem .8rem;font-size:1.05rem}}
 .badge{{background:#2563eb;border-radius:999px;padding:.05rem .45rem;font-weight:700}}
 .role{{display:inline-block;border:1px solid #2b3c5c;border-radius:999px;padding:.15rem .6rem;color:#bfdbfe}}
 .panel{{background:#0b1220;border:1px solid #2b3c5c;border-radius:12px;padding:1rem;margin:1rem 0}}
 .panel h2{{font-size:1.05rem;margin:.2rem 0 .6rem}} .panel ul{{margin:.4rem 0;padding-left:1.2rem;color:#cbd5e1}}
 .controls{{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;margin:1rem 0}}
-.controls button{{background:#24365a}} .status{{min-height:1.5rem;color:#fbbf24}}
+.controls button{{background:#24365a;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}} .status{{min-height:1.5rem;color:#fbbf24}}
 label{{color:#cbd5e1}} .muted{{color:#9fb2cc;font-size:.92rem}}
 </style></head><body><div class="card">{body}</div></body></html>"""
 
@@ -213,9 +213,48 @@ async function postJson(url,data){
   let body={}; try{body=await r.json();}catch(e){}
   statusEl.textContent=body.message||body.error||('Request finished ('+r.status+').');
 }
-document.querySelectorAll('[data-action]').forEach(btn=>btn.addEventListener('click',()=>{
-  statusEl.textContent='Sending '+btn.textContent.trim()+'…';
-  postJson('/api/control',{action:btn.dataset.action});}));
+const directional=new Set(['pan_left','pan_right','pan_up','pan_down']);
+document.querySelectorAll('[data-action]').forEach(btn=>{
+  const action=btn.dataset.action;
+  if(!directional.has(action)){
+    btn.addEventListener('click',()=>{
+      statusEl.textContent='Sending '+btn.textContent.trim()+'…';
+      postJson('/api/control',{action,mode:'nudge'});});
+    return;
+  }
+  let holdTimer=null,repeatTimer=null,holding=false,activePointer=null;
+  const stopHold=()=>{
+    if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+    if(repeatTimer){clearInterval(repeatTimer);repeatTimer=null;}
+    if(holding){holding=false;postJson('/api/control',{action,mode:'stop'});}
+    activePointer=null;
+  };
+  btn.addEventListener('pointerdown',ev=>{
+    ev.preventDefault();activePointer=ev.pointerId;
+    try{btn.setPointerCapture(ev.pointerId);}catch(e){}
+    holdTimer=setTimeout(()=>{
+      holding=true;statusEl.textContent='Moving '+btn.textContent.trim()+'… release to stop.';
+      postJson('/api/control',{action,mode:'start'});
+      repeatTimer=setInterval(()=>postJson('/api/control',{action,mode:'start'}),650);
+    },300);
+  });
+  btn.addEventListener('pointerup',ev=>{
+    if(activePointer!==null&&ev.pointerId!==activePointer)return;
+    ev.preventDefault();
+    if(holding){stopHold();statusEl.textContent='Stopped.';}
+    else{
+      if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+      activePointer=null;statusEl.textContent='Nudging '+btn.textContent.trim()+'…';
+      postJson('/api/control',{action,mode:'nudge'});
+    }
+  });
+  btn.addEventListener('pointercancel',stopHold);
+  btn.addEventListener('lostpointercapture',()=>{if(holding)stopHold();});
+  btn.addEventListener('contextmenu',ev=>ev.preventDefault());
+});
+window.addEventListener('pagehide',()=>{
+  navigator.sendBeacon('/api/control',new Blob([JSON.stringify({action:'pan_left',mode:'stop'})],{type:'application/json'}));
+});
 document.getElementById('settingsForm').addEventListener('submit',ev=>{
   ev.preventDefault(); statusEl.textContent='Saving settings…';
   postJson('/api/settings',{night_mode:document.getElementById('nightMode').value,
@@ -276,8 +315,8 @@ def feed_html(public=False):
         # MJPEG <img> only as the fallback the script reveals on failure.
         rtc = "0" if public else "1"
         return ("<video class='feed' id='feedVideo' data-webrtc='" + rtc + "' "
-                "autoplay muted playsinline aria-label='Live porch camera feed'></video>"
-                "<img class='feed' id='feedMjpeg' hidden alt='Live porch camera feed'>"
+                "autoplay muted playsinline aria-label='Porch camera video'></video>"
+                "<img class='feed' id='feedMjpeg' hidden alt=''>"
                 "<p class='muted' id='feedMode' role='status'>Connecting live video…</p>"
                 + VIDEO_JS)
     return ("<div class='stub'>Live feed coming soon — camera not installed yet.</div>")
@@ -292,7 +331,7 @@ def viewer_body(user, public=False):
     if public:
         role_label = "View only on this public link"
     elif role == "admin":
-        role_label = "Admin — can pan and change settings"
+        role_label = ""
     else:
         role_label = "View only"
     admin = ""
@@ -322,11 +361,13 @@ def viewer_body(user, public=False):
         <p class="status" id="controlStatus" role="status"></p>
         </section>
         {ADMIN_JS}"""
+    role_html = f'<p><span class="role">{role_label}</span></p>' if role_label else ''
+    sign_out = '<p><a href="/logout">Sign out</a></p>' if public else ''
     return f"""
     <div class="topbar"><h1>Porch Camera</h1>
       <button class="people" id="peopleBtn" type="button" aria-label="See who is viewing">
         👥 <span class="badge" id="viewerCount">–</span></button></div>
-    <p>Hi {name}. <span class="role">{role_label}</span></p>
+    {role_html}
     <section class="panel" id="peoplePanel" hidden aria-label="People viewing">
       <h2>Viewing now</h2><ul id="viewerList"></ul>
       <p><strong>Total visits:</strong> <span id="totalVisits">–</span></p>
@@ -334,7 +375,7 @@ def viewer_body(user, public=False):
     </section>
     {feed_html(public=public)}
     {admin}
-    <p><a href="/logout">Sign out</a></p>
+    {sign_out}
     {VIEWER_JS}"""
 
 
@@ -635,9 +676,12 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return
             action = str(data.get("action", ""))
-            if action not in CONTROL_ACTIONS:
-                return self._json(400, {"ok": False, "error": "unknown control action"})
-            AUTH.audit("control", user["phone"], self._ip(), action)
+            mode = str(data.get("mode", "nudge"))
+            if action not in CONTROL_ACTIONS or mode not in ("nudge", "start", "stop"):
+                return self._json(400, {"ok": False, "error": "unknown control action or mode"})
+            if action in ("pan_home", "zoom_in", "zoom_out") and mode != "nudge":
+                return self._json(400, {"ok": False, "error": "unknown control action or mode"})
+            AUTH.audit("control", user["phone"], self._ip(), f"{action}:{mode}")
             if not CONTROL_URL:
                 return self._json(503, {
                     "ok": False,
@@ -645,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
                              "wired up yet, so nothing moved."})
             try:
                 req = urllib.request.Request(
-                    CONTROL_URL, data=json.dumps({"action": action}).encode(),
+                    CONTROL_URL, data=json.dumps({"action": action, "mode": mode}).encode(),
                     headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=10) as resp:
                     if resp.status not in (200, 201, 202, 204):
@@ -654,7 +698,7 @@ class Handler(BaseHTTPRequestHandler):
                 AUTH.audit("control_failed", user["phone"], self._ip(), str(exc))
                 return self._json(502, {"ok": False,
                                         "error": f"Camera control failed: {exc}"})
-            return self._json(200, {"ok": True, "message": f"Camera: {action} sent."})
+            return self._json(200, {"ok": True, "message": f"Camera: {action} {mode} sent."})
         if path == "/api/settings":
             data = self._json_body()
             user = self._require_admin()

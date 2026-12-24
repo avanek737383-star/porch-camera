@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import secrets
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -21,14 +22,21 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 CRED_FILE = os.path.join(BASE, "..", "go2rtc", "camera.env")
 HOST = os.environ.get("PORCH_PTZ_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORCH_PTZ_PORT", "8137"))
+# Unit directions; speed/duration are chosen by mode below. A tap is a
+# brief low-speed nudge followed by an explicit Stop. A hold renews a
+# faster ContinuousMove from the browser until release sends Stop.
 ACTIONS = {
-    "pan_left": (-0.35, 0.0, 0.0),
-    "pan_right": (0.35, 0.0, 0.0),
-    "pan_up": (0.0, 0.35, 0.0),
-    "pan_down": (0.0, -0.35, 0.0),
-    "zoom_in": (0.0, 0.0, 0.35),
-    "zoom_out": (0.0, 0.0, -0.35),
+    "pan_left": (-1.0, 0.0, 0.0),
+    "pan_right": (1.0, 0.0, 0.0),
+    "pan_up": (0.0, 1.0, 0.0),
+    "pan_down": (0.0, -1.0, 0.0),
+    "zoom_in": (0.0, 0.0, 1.0),
+    "zoom_out": (0.0, 0.0, -1.0),
 }
+NUDGE_SPEED = 0.10
+NUDGE_SECONDS = 0.18
+HOLD_SPEED = 0.35
+MODES = ("nudge", "start", "stop")
 _profile_token = None
 
 
@@ -101,23 +109,7 @@ def profile_token(creds):
     raise RuntimeError("camera returned no ONVIF media profile")
 
 
-def do_action(action):
-    creds = read_credentials()
-    token = profile_token(creds)
-    if action == "pan_home":
-        # Tapo reports HomeSupported=false; absolute center is home.
-        body = f"""<tptz:AbsoluteMove><tptz:ProfileToken>{token}</tptz:ProfileToken>
-<tptz:Position><tt:PanTilt x="0" y="0"/></tptz:Position>
-<tptz:Speed><tt:PanTilt x="0.5" y="0.5"/></tptz:Speed></tptz:AbsoluteMove>"""
-    elif action in ("zoom_in", "zoom_out"):
-        raise RuntimeError("this camera has no ONVIF zoom; pinch the video instead")
-    elif action in ACTIONS:
-        x, y, z = ACTIONS[action]
-        body = f"""<tptz:ContinuousMove><tptz:ProfileToken>{token}</tptz:ProfileToken>
-<tptz:Velocity><tt:PanTilt x="{x}" y="{y}"/></tptz:Velocity>
-<tptz:Timeout>PT1S</tptz:Timeout></tptz:ContinuousMove>"""
-    else:
-        raise ValueError("unknown action")
+def _send(creds, body):
     last = None
     for path in ("/onvif/service", "/onvif/device_service"):
         try:
@@ -126,6 +118,48 @@ def do_action(action):
         except Exception as exc:  # try alternate service path
             last = exc
     raise RuntimeError(str(last)[:240])
+
+
+def _continuous_body(token, action, speed):
+    dx, dy, _ = ACTIONS[action]
+    return f"""<tptz:ContinuousMove><tptz:ProfileToken>{token}</tptz:ProfileToken>
+<tptz:Velocity><tt:PanTilt x="{dx * speed:.3f}" y="{dy * speed:.3f}"/></tptz:Velocity>
+<tptz:Timeout>PT1S</tptz:Timeout></tptz:ContinuousMove>"""
+
+
+def _stop_body(token):
+    return f"""<tptz:Stop><tptz:ProfileToken>{token}</tptz:ProfileToken>
+<tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>"""
+
+
+def do_action(action, mode="nudge"):
+    if mode not in MODES:
+        raise ValueError("unknown mode")
+    creds = read_credentials()
+    token = profile_token(creds)
+    if action == "pan_home":
+        if mode != "nudge":
+            raise ValueError("unknown mode")
+        # Tapo reports HomeSupported=false; absolute center is home.
+        body = f"""<tptz:AbsoluteMove><tptz:ProfileToken>{token}</tptz:ProfileToken>
+<tptz:Position><tt:PanTilt x="0" y="0"/></tptz:Position>
+<tptz:Speed><tt:PanTilt x="0.5" y="0.5"/></tptz:Speed></tptz:AbsoluteMove>"""
+        _send(creds, body)
+    elif action in ("zoom_in", "zoom_out"):
+        raise RuntimeError("this camera has no ONVIF zoom; pinch the video instead")
+    elif action in ACTIONS:
+        if mode == "stop":
+            _send(creds, _stop_body(token))
+        elif mode == "start":
+            # Browser renews this while held (Tapo requires PT1S timeout);
+            # release/cancel sends mode=stop.
+            _send(creds, _continuous_body(token, action, HOLD_SPEED))
+        else:
+            _send(creds, _continuous_body(token, action, NUDGE_SPEED))
+            time.sleep(NUDGE_SECONDS)
+            _send(creds, _stop_body(token))
+    else:
+        raise ValueError("unknown action")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -152,11 +186,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = min(int(self.headers.get("Content-Length", "0")), 4096)
-            action = json.loads(self.rfile.read(length) or b"{}").get("action", "")
-            do_action(action)
-            return self._json(200, {"ok": True, "action": action})
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            action = payload.get("action", "")
+            mode = payload.get("mode", "nudge")
+            do_action(action, mode)
+            return self._json(200, {"ok": True, "action": action, "mode": mode})
         except ValueError:
-            return self._json(400, {"ok": False, "error": "unknown action"})
+            return self._json(400, {"ok": False, "error": "unknown action or mode"})
         except Exception as exc:
             return self._json(502, {"ok": False, "error": str(exc)[:240]})
 

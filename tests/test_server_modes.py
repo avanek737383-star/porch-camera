@@ -141,7 +141,7 @@ class TestServerModes(unittest.TestCase):
             status, body, _ = srv.get_full("/", funnel, tokens["dad"])
             self.assertEqual(status, 200)
             self.assertIn("👥", body); self.assertIn("View only", body)
-            self.assertIn("Total visits", body)
+            self.assertIn("Total visits", body); self.assertIn("Sign out", body)
             self.assertNotIn("data-action", body)
             self.assertNotIn("6165550100", body)
             # Viewer is denied by the server, not just by hidden buttons.
@@ -156,7 +156,7 @@ class TestServerModes(unittest.TestCase):
             self.assertNotIn("6165550100", body)
             # Admin page has controls; settings save; control is honest 503 stub.
             status, body = srv.get("/", tokens["admin"])
-            self.assertIn("data-action", body); self.assertIn("Admin", body)
+            self.assertIn("data-action", body); self.assertNotIn("Admin — can pan", body); self.assertNotIn("Sign out", body); self.assertNotIn("Hi Andrew.", body); self.assertIn("padding:5.25rem", body)
             status, body = srv.post_json("/api/settings", {"night_mode": "off"}, tokens["admin"])
             self.assertEqual(status, 200); self.assertIn('"night_mode": "off"', body)
             status, body = srv.post_json("/api/control", {"action": "pan_left"}, tokens["admin"])

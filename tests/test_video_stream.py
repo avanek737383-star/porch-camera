@@ -24,6 +24,15 @@ class TestVideoStream(unittest.TestCase):
         public = server.feed_html(public=True)
         self.assertIn("data-webrtc='0'", public)  # no WebRTC publicly
         self.assertIn("/video.m3u8", public)
+        self.assertNotIn("Live porch camera feed", tailnet+public)
+        self.assertIn("feedMode", tailnet)
+
+    def test_admin_controls_tap_nudge_hold_stop(self):
+        self.assertIn("pointerdown", server.ADMIN_JS)
+        self.assertIn("mode:'nudge'", server.ADMIN_JS)
+        self.assertIn("mode:'start'", server.ADMIN_JS)
+        self.assertIn("mode:'stop'", server.ADMIN_JS)
+        self.assertIn("pointercancel", server.ADMIN_JS)
 
     def test_hls_playlist_rewrite_to_authed_proxy(self):
         master = '#EXTM3U\nhls/playlist.m3u8?id=abc-123\n'
