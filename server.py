@@ -161,15 +161,57 @@ button.wide{{width:100%}} button.secondary{{background:#24365a}}
 .msg{{color:#fbbf24}} .stub{{background:#0b1220;border:1px dashed #2b3c5c;border-radius:12px;
 padding:3rem 1rem;text-align:center;color:#9fb2cc}}
 .feed{{width:100%;border-radius:12px;background:#000;display:block}}
+.feed[hidden]{{display:none}}
 a{{color:#93c5fd}} .topbar{{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;filter:none}} .topbar h1{{flex:1 1 auto;min-width:0}}
 .people{{position:relative;flex:0 0 auto;background:#24365a;border-radius:999px;padding:.55rem .8rem;font-size:1.05rem}}
 .badge{{background:#2563eb;border-radius:999px;padding:.05rem .45rem;font-weight:700}}
 .role{{display:inline-block;border:1px solid #2b3c5c;border-radius:999px;padding:.15rem .6rem;color:#bfdbfe}}
-.panel{{background:#0b1220;border:1px solid #2b3c5c;border-radius:12px;padding:1rem;margin:1rem 0}}
-.panel h2{{font-size:1.05rem;margin:.2rem 0 .6rem}} .panel ul{{margin:.4rem 0;padding-left:1.2rem;color:#cbd5e1}}
-.controls{{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;margin:1rem 0}}
-.controls button{{background:#24365a;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}} .status{{min-height:1.5rem;color:#fbbf24}}
 label{{color:#cbd5e1}} .muted{{color:#9fb2cc;font-size:.92rem}}
+/* Viewer (signed-in) page: the feed is the page. The card grows with
+   the window -- width is capped by the height a 16:9 frame can use,
+   so desktops/laptops fill the real estate (a little pixelly is
+   fine, the stream is 720p) instead of a phone-width column.
+   Login/admin pages keep the narrow card above. */
+body:has(.viewer-shell){{padding:1rem}}
+.card:has(.viewer-shell){{max-width:none;padding:1rem 1.25rem 1.25rem;
+width:min(100%,calc((100dvh - 8rem)*16/9 + 2.5rem))}}
+.card:has(.admin-shell){{width:min(100%,calc((100dvh - 8rem)*16/9 + 23rem))}}
+.viewer-shell .topbar{{margin-bottom:.6rem}}
+.title-wrap{{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;min-width:0}}
+.title-wrap p{{margin:0}}
+.stage{{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;align-items:start}}
+.feed-wrap{{min-width:0}}
+.viewer-shell .feed{{aspect-ratio:16/9;object-fit:contain}}
+.feed-foot{{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.45rem}}
+.feed-foot p{{margin:0}}
+.feed-foot:has(p:empty){{display:none}}
+.top-actions{{display:flex;align-items:center;gap:.9rem;flex:0 0 auto}}
+.top-actions p{{margin:0}}
+.controls{{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;margin:0 0 1rem}}
+.controls button{{background:#24365a;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}} .status{{min-height:1.5rem;color:#fbbf24}}
+@media(min-width:1000px){{
+.admin-shell .stage{{grid-template-columns:minmax(0,1fr) 19rem}}
+.admin-shell .controls{{margin-top:.2rem}}}}
+@media(max-width:700px){{
+body:has(.viewer-shell){{padding:4.75rem .6rem .6rem}}
+.card:has(.viewer-shell){{width:100%;padding:.8rem .8rem 1rem}}
+.viewer-shell h1{{font-size:1.2rem}}
+.viewer-shell .topbar{{flex-wrap:nowrap}}
+.viewer-shell .role{{font-size:.82rem}}}}
+/* Viewing log lives in a popup above the feed, never inline:
+   X, tapping/clicking anywhere outside it, or Escape closes it. */
+.people-backdrop{{position:fixed;inset:0;z-index:50;background:rgba(3,7,17,.72);
+display:flex;align-items:center;justify-content:center;padding:1rem;box-sizing:border-box}}
+.people-backdrop[hidden]{{display:none}}
+.people-pop{{background:#131d31;border:1px solid #2b3c5c;border-radius:16px;
+width:min(92vw,34rem);max-height:85dvh;overflow:auto;padding:1.1rem 1.25rem;
+box-shadow:0 1.5rem 4rem rgba(0,0,0,.55);box-sizing:border-box}}
+.people-head{{display:flex;align-items:center;justify-content:space-between;gap:1rem}}
+.people-pop h2{{font-size:1.05rem;margin:.4rem 0 .6rem}}
+.people-head h2{{margin:0;font-size:1.2rem}}
+.people-pop ul{{margin:.4rem 0;padding-left:1.2rem;color:#cbd5e1;line-height:1.55}}
+.people-close{{flex:0 0 auto;width:2.6rem;height:2.6rem;padding:0;border-radius:999px;
+background:#24365a;font-size:1.15rem;line-height:1}}
 </style></head><body><div class="card">{body}</div></body></html>"""
 
 VIEWER_JS = """
@@ -198,8 +240,19 @@ async function heartbeat(){
   try{const r=await fetch('/api/presence',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   if(r.ok)render(await r.json());}catch(e){}
 }
-document.getElementById('peopleBtn').addEventListener('click',()=>{
-  panel.hidden=!panel.hidden; if(!panel.hidden)heartbeat();});
+const peopleBtn=document.getElementById('peopleBtn');
+const closeBtn=document.getElementById('peopleClose');
+function setPanel(open){
+  panel.hidden=!open;
+  peopleBtn.setAttribute('aria-expanded',open?'true':'false');
+  if(open){heartbeat();closeBtn.focus();}
+  else peopleBtn.focus();
+}
+peopleBtn.addEventListener('click',()=>setPanel(panel.hidden));
+closeBtn.addEventListener('click',()=>setPanel(false));
+panel.addEventListener('click',ev=>{if(ev.target===panel)setPanel(false);});
+document.addEventListener('keydown',ev=>{
+  if(ev.key==='Escape'&&!panel.hidden)setPanel(false);});
 heartbeat(); setInterval(heartbeat,10000);
 window.addEventListener('pagehide',()=>{navigator.sendBeacon('/api/leave','{}');});
 </script>
@@ -273,8 +326,8 @@ let settled=false;
 function label(t){mode.textContent=t;}
 function mjpeg(){if(settled&&img.src)return;settled=true;try{v.pause();}catch(e){}
   v.hidden=true;img.hidden=false;if(!img.src)img.src='/stream';
-  label('Live video (compatibility mode)');}
-function playing(kind){return function(){settled=true;label('Live video ('+kind+')');};}
+  label('');}
+function playing(kind){return function(){settled=true;label('');};}
 function hls(){
   if(v.canPlayType('application/vnd.apple.mpegurl')){
     label('Connecting live video…');v.src='/video.m3u8';
@@ -314,12 +367,16 @@ def feed_html(public=False):
         # Pure H.264 video element first (WebRTC tailnet / HLS public),
         # MJPEG <img> only as the fallback the script reveals on failure.
         rtc = "0" if public else "1"
-        return ("<video class='feed' id='feedVideo' data-webrtc='" + rtc + "' "
+        return ("<div class='feed-wrap'>"
+                "<video class='feed' id='feedVideo' data-webrtc='" + rtc + "' "
                 "autoplay muted playsinline aria-label='Porch camera video'></video>"
                 "<img class='feed' id='feedMjpeg' hidden alt=''>"
-                "<p class='muted' id='feedMode' role='status'>Connecting live video…</p>"
+                "<div class='feed-foot'><p class='muted' id='feedMode' "
+                "role='status'>Connecting live video…</p></div></div>"
                 + VIDEO_JS)
-    return ("<div class='stub'>Live feed coming soon — camera not installed yet.</div>")
+    return ("<div class='feed-wrap'><div class='stub'>Live feed coming "
+            "soon — camera not installed yet.</div>"
+            "</div>")
 
 
 def viewer_body(user, public=False):
@@ -363,19 +420,31 @@ def viewer_body(user, public=False):
         {ADMIN_JS}"""
     role_html = f'<p><span class="role">{role_label}</span></p>' if role_label else ''
     sign_out = '<p><a href="/logout">Sign out</a></p>' if public else ''
+    shell = "viewer-shell admin-shell" if admin else "viewer-shell"
+    feed = feed_html(public=public)
     return f"""
-    <div class="topbar"><h1>Porch Camera</h1>
-      <button class="people" id="peopleBtn" type="button" aria-label="See who is viewing">
-        👥 <span class="badge" id="viewerCount">–</span></button></div>
-    {role_html}
-    <section class="panel" id="peoplePanel" hidden aria-label="People viewing">
-      <h2>Viewing now</h2><ul id="viewerList"></ul>
-      <p><strong>Total visits:</strong> <span id="totalVisits">–</span></p>
-      <h2>Recent visits</h2><ul id="recentVisits"></ul>
-    </section>
-    {feed_html(public=public)}
+    <main class="{shell}">
+    <div class="topbar"><div class="title-wrap"><h1>Porch Camera</h1>{role_html}</div>
+      <div class="top-actions">{sign_out}
+      <button class="people" id="peopleBtn" type="button" aria-label="See who is viewing"
+        aria-haspopup="dialog" aria-expanded="false" aria-controls="peoplePanel">
+        👥 <span class="badge" id="viewerCount">–</span></button></div></div>
+    <div class="stage">
+    {feed}
     {admin}
-    {sign_out}
+    </div>
+    </main>
+    <div class="people-backdrop" id="peoplePanel" hidden>
+      <section class="people-pop" role="dialog" aria-modal="true"
+        aria-label="People viewing">
+        <div class="people-head"><h2>Viewing now</h2>
+          <button class="people-close" id="peopleClose" type="button"
+            aria-label="Close viewing log">✕</button></div>
+        <ul id="viewerList"></ul>
+        <p><strong>Total visits:</strong> <span id="totalVisits">–</span></p>
+        <h2>Recent visits</h2><ul id="recentVisits"></ul>
+      </section>
+    </div>
     {VIEWER_JS}"""
 
 

@@ -159,3 +159,30 @@ wired to the camera. Fixes, in layers:
   Baby Crying off, and a Detection Zone over the porch/driveway
   excluding street/trees. The NUC recorder cannot change app push
   settings; the ONVIF sensitivity drop should already quiet them.
+
+## Desktop overhaul + viewing-log popup (v0.4.1, Dec 24, 2026)
+
+Dad tested the public link on a laptop and the feed was a
+phone-width card floating in a sea of empty page, with the
+viewing log expanding inline over everything. Fixes:
+
+- Signed-in page is now dynamic: the card width is derived from
+  the height a 16:9 frame can actually use
+  (calc((100dvh - 8rem)*16/9)), so desktops/laptops fill the
+  real estate -- a little pixelly is fine, the stream is 720p.
+  Mobile keeps a smaller full-width frame with clearance for
+  the launcher hub controls. Login stays a narrow card.
+  Tailnet admin gets a controls sidebar beside the feed on
+  wide screens instead of pushing it up the page.
+- Viewing now / total visits / recent visits live in a popup
+  above the feed (people button opens it; X, tapping/clicking
+  anywhere outside it, or Escape closes it). The log is no
+  longer inline anywhere.
+- Sign out moved to the top bar, left of the viewer count
+  (public link only; tailnet control room still has none).
+- The technical "Live video (HLS/WebRTC/compatibility mode)"
+  label is gone on desktop and mobile; only a plain
+  "Connecting live video..." shows until frames arrive.
+- Bug caught by screenshot: the hidden MJPEG fallback was
+  stacking a black box under the video because
+  .feed{display:block} overrode the hidden attribute.
