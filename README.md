@@ -209,3 +209,17 @@ refresh. Now the player heals itself, no reload ever:
   backgrounded stream is really re-fetched.
 - The viewer heartbeat also fires immediately on return, so
   the viewer count is fresh without waiting for the interval.
+
+## Landscape frame fit (v0.4.3, Dec 24, 2026)
+
+Andrew turned his phone sideways and the feed filled the width
+but ran off the top and bottom -- great seeing it big, bad
+missing action you have to scroll to see. Same risk on a short
+desktop window. Now the signed-in page is exactly one viewport
+tall with no scrolling: the card/stage flex to the height left
+after the top bar and the feed letterboxes (object-fit:contain)
+inside it, so the whole 16:9 frame is always visible at the
+largest size that fits. Landscape phones get a compact top bar
+(clear of the launcher Awake/X pills), thin padding, and the
+admin controls move to a slim sidebar instead of sitting under
+the feed. Portrait keeps its hub clearance; login stays narrow.

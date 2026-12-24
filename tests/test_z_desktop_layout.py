@@ -14,10 +14,19 @@ class TestDesktopLayout(unittest.TestCase):
         # derived from the height a 16:9 frame can use on screen.
         self.assertIn("body:has(.viewer-shell)", page)
         self.assertIn(".card:has(.viewer-shell)", page)
-        self.assertIn("calc((100dvh - 8rem)*16/9", page)
-        self.assertIn("aspect-ratio:16/9", page)
-        # Mobile keeps a smaller, full-width frame with hub clearance.
-        self.assertIn("@media(max-width:700px)", page)
+        self.assertIn("calc((100dvh - 6.75rem)*16/9", page)
+        # Whole frame always visible, no scroll: one-viewport page,
+        # flex stage, feed letterboxes inside the height left over.
+        self.assertIn("height:100dvh", page)
+        self.assertIn("overflow:hidden", page)
+        self.assertIn("object-fit:contain", page)
+        self.assertIn("grid-template-rows:minmax(0,1fr)", page)
+        # Landscape phones get the compact treatment + admin sidebar.
+        self.assertIn(
+            "@media(orientation:landscape) and (max-height:600px)", page)
+        # Portrait mobile keeps hub clearance at the top.
+        self.assertIn(
+            "@media(max-width:700px) and (orientation:portrait)", page)
         # Login card keeps its narrow width.
         self.assertIn("max-width:34rem", page)
 

@@ -167,37 +167,69 @@ a{{color:#93c5fd}} .topbar{{display:flex;align-items:center;justify-content:spac
 .badge{{background:#2563eb;border-radius:999px;padding:.05rem .45rem;font-weight:700}}
 .role{{display:inline-block;border:1px solid #2b3c5c;border-radius:999px;padding:.15rem .6rem;color:#bfdbfe}}
 label{{color:#cbd5e1}} .muted{{color:#9fb2cc;font-size:.92rem}}
-/* Viewer (signed-in) page: the feed is the page. The card grows with
-   the window -- width is capped by the height a 16:9 frame can use,
-   so desktops/laptops fill the real estate (a little pixelly is
-   fine, the stream is 720p) instead of a phone-width column.
-   Login/admin pages keep the narrow card above. */
-body:has(.viewer-shell){{padding:1rem}}
-.card:has(.viewer-shell){{max-width:none;padding:1rem 1.25rem 1.25rem;
-width:min(100%,calc((100dvh - 8rem)*16/9 + 2.5rem))}}
-.card:has(.admin-shell){{width:min(100%,calc((100dvh - 8rem)*16/9 + 23rem))}}
-.viewer-shell .topbar{{margin-bottom:.6rem}}
+/* Viewer (signed-in) page: the feed is the page, and the WHOLE
+   frame is always visible -- no scrolling to catch action at the
+   top or bottom. The page is exactly one viewport tall; the card
+   and stage flex to the height actually left after the top bar,
+   and the feed letterboxes (object-fit:contain) inside that box,
+   so landscape phones and short desktop windows shrink the frame
+   to fit instead of pushing it off-screen. Login/admin pages
+   keep the narrow card above. */
+body:has(.viewer-shell){{height:100dvh;min-height:0;overflow:hidden;
+padding:.75rem;align-items:stretch}}
+.card:has(.viewer-shell){{max-width:none;height:100%;max-height:100%;
+padding:.85rem 1rem 1rem;display:flex;flex-direction:column;
+width:min(100%,calc((100dvh - 6.75rem)*16/9 + 2rem))}}
+.card:has(.admin-shell){{width:min(100%,calc((100dvh - 6.75rem)*16/9 + 22rem))}}
+.viewer-shell{{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}}
+.viewer-shell .topbar{{margin-bottom:.55rem;flex:0 0 auto}}
 .title-wrap{{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;min-width:0}}
 .title-wrap p{{margin:0}}
-.stage{{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;align-items:start}}
-.feed-wrap{{min-width:0}}
-.viewer-shell .feed{{aspect-ratio:16/9;object-fit:contain}}
-.feed-foot{{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.45rem}}
+.stage{{display:grid;grid-template-columns:minmax(0,1fr);
+grid-template-rows:minmax(0,1fr);gap:1rem;align-items:stretch;
+flex:1 1 auto;min-height:0}}
+.feed-wrap{{min-width:0;min-height:0;height:100%;display:flex;flex-direction:column}}
+.viewer-shell .feed{{flex:1 1 auto;min-height:0;width:100%;height:100%;
+object-fit:contain;object-position:center}}
+.viewer-shell .stub{{flex:1 1 auto;display:flex;align-items:center;justify-content:center}}
+.feed-foot{{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.45rem;flex:0 0 auto}}
 .feed-foot p{{margin:0}}
 .feed-foot:has(p:empty){{display:none}}
 .top-actions{{display:flex;align-items:center;gap:.9rem;flex:0 0 auto}}
 .top-actions p{{margin:0}}
 .controls{{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;margin:0 0 1rem}}
 .controls button{{background:#24365a;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}} .status{{min-height:1.5rem;color:#fbbf24}}
+.admin-shell .stage>section{{min-height:0;overflow-y:auto}}
 @media(min-width:1000px){{
-.admin-shell .stage{{grid-template-columns:minmax(0,1fr) 19rem}}
+.admin-shell .stage{{grid-template-columns:minmax(0,1fr) 19rem;
+grid-template-rows:minmax(0,1fr)}}
 .admin-shell .controls{{margin-top:.2rem}}}}
-@media(max-width:700px){{
+@media(max-width:999px){{
+.admin-shell .stage{{grid-template-rows:minmax(0,1fr) auto}}}}
+@media(max-width:700px) and (orientation:portrait){{
 body:has(.viewer-shell){{padding:4.75rem .6rem .6rem}}
 .card:has(.viewer-shell){{width:100%;padding:.8rem .8rem 1rem}}
 .viewer-shell h1{{font-size:1.2rem}}
 .viewer-shell .topbar{{flex-wrap:nowrap}}
 .viewer-shell .role{{font-size:.82rem}}}}
+/* Landscape phones: height is the scarce dimension. Compact top
+   bar (clear of the launcher Awake/X pills at top right), thin
+   padding, admin controls become a slim sidebar instead of a
+   block under the feed -- the frame gets every remaining pixel
+   and still fits whole, no scroll. */
+@media(orientation:landscape) and (max-height:600px){{
+body:has(.viewer-shell){{padding:.4rem}}
+.card:has(.viewer-shell){{width:100%;padding:.45rem .6rem .55rem}}
+.viewer-shell .topbar{{margin-bottom:.35rem;padding-right:12rem;flex-wrap:nowrap}}
+.viewer-shell h1{{font-size:1.05rem}}
+.viewer-shell .people{{padding:.35rem .6rem;font-size:.95rem}}
+.viewer-shell .role{{font-size:.78rem}}
+.admin-shell .stage{{grid-template-columns:minmax(0,1fr) 13rem;
+grid-template-rows:minmax(0,1fr);gap:.6rem}}
+.admin-shell .controls{{gap:.35rem;margin:0 0 .5rem}}
+.admin-shell .controls button{{padding:.45rem .3rem;font-size:.85rem}}
+.admin-shell select{{padding:.45rem}}
+.admin-shell .status{{min-height:1.1rem}}}}
 /* Viewing log lives in a popup above the feed, never inline:
    X, tapping/clicking anywhere outside it, or Escape closes it. */
 .people-backdrop{{position:fixed;inset:0;z-index:50;background:rgba(3,7,17,.72);
