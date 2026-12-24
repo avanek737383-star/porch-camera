@@ -186,3 +186,26 @@ viewing log expanding inline over everything. Fixes:
 - Bug caught by screenshot: the hidden MJPEG fallback was
   stacking a black box under the video because
   .feed{display:block} overrode the hidden attribute.
+
+## Soft auto-reconnect on return (v0.4.2, Dec 24, 2026)
+
+Andrew came back to the page and the feed was frozen on a
+9-minute-old frame: backgrounding the phone kills the media
+session, and the player had no recovery path short of a manual
+refresh. Now the player heals itself, no reload ever:
+
+- On returning to the page (visibility, bfcache pageshow,
+  focus, back-online) it nudges playback and checks whether
+  frames are actually advancing; a healthy feed is left alone,
+  a frozen one re-signals the transport that was working
+  (WebRTC/HLS/MJPEG) under a plain "Reconnecting live video..."
+  label, keeping the last frame on screen meanwhile.
+- A disconnected/failed WebRTC session reconnects on its own
+  (3s grace for a transient disconnect).
+- A watchdog while watching re-signals after 7s with no frame
+  progress, or a connect attempt that never lands in 20s, with
+  backoff on repeated failures so it never storms.
+- HLS and MJPEG reconnects cache-bust their URLs so a dead
+  backgrounded stream is really re-fetched.
+- The viewer heartbeat also fires immediately on return, so
+  the viewer count is fresh without waiting for the interval.

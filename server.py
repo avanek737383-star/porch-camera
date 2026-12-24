@@ -253,6 +253,9 @@ closeBtn.addEventListener('click',()=>setPanel(false));
 panel.addEventListener('click',ev=>{if(ev.target===panel)setPanel(false);});
 document.addEventListener('keydown',ev=>{
   if(ev.key==='Escape'&&!panel.hidden)setPanel(false);});
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden)heartbeat();});
+window.addEventListener('pageshow',e=>{if(e.persisted)heartbeat();});
 heartbeat(); setInterval(heartbeat,10000);
 window.addEventListener('pagehide',()=>{navigator.sendBeacon('/api/leave','{}');});
 </script>
@@ -322,41 +325,179 @@ const v=document.getElementById('feedVideo');
 const img=document.getElementById('feedMjpeg');
 const mode=document.getElementById('feedMode');
 if(!v)return;
-let settled=false;
+const preferred=v.dataset.webrtc==='1'?'webrtc':'hls';
+let generation=0,pc=null,transport='',settled=false,everPlayed=false;
+let attemptStarted=Date.now(),lastProgressAt=Date.now(),lastTime=-1,lastFrames=-1;
+let hiddenAt=0,failures=0,lastReconnectAt=0;
+let checkTimer=null,retryTimer=null,disconnectTimer=null;
 function label(t){mode.textContent=t;}
-function mjpeg(){if(settled&&img.src)return;settled=true;try{v.pause();}catch(e){}
-  v.hidden=true;img.hidden=false;if(!img.src)img.src='/stream';
-  label('');}
-function playing(kind){return function(){settled=true;label('');};}
-function hls(){
-  if(v.canPlayType('application/vnd.apple.mpegurl')){
-    label('Connecting live video…');v.src='/video.m3u8';
-    v.addEventListener('playing',playing('HLS'),{once:true});
-    v.addEventListener('error',mjpeg,{once:true});
-    setTimeout(()=>{if(!settled&&v.readyState<2)mjpeg();},8000);
-    v.play().catch(()=>{});
-  }else mjpeg();
+function connectingLabel(){
+  label(everPlayed?'Reconnecting live video…':'Connecting live video…');}
+function frames(){
+  try{const q=v.getVideoPlaybackQuality&&v.getVideoPlaybackQuality();
+    return q?q.totalVideoFrames:-1;}catch(e){return -1;}}
+function noteProgress(){
+  const t=v.currentTime,f=frames();
+  if(t>lastTime+0.05||t<lastTime-1||(f>=0&&f>lastFrames)){
+    lastTime=t;lastFrames=f;lastProgressAt=Date.now();return true;}
+  return false;}
+function closePc(){if(pc){try{pc.close();}catch(e){}pc=null;}}
+function clearTimers(){
+  [checkTimer,retryTimer,disconnectTimer].forEach(t=>{if(t)clearTimeout(t);});
+  checkTimer=retryTimer=disconnectTimer=null;}
+function mjpeg(gen){
+  if(gen!==generation)return;
+  transport='mjpeg';settled=false;attemptStarted=Date.now();
+  closePc();try{v.pause();}catch(e){}
+  v.hidden=true;img.hidden=false;
+  // Cache-bust so a stream killed while backgrounded is re-fetched,
+  // not served the frozen last frame.
+  img.src='/stream?r='+Date.now();
+  connectingLabel();
 }
-async function webrtc(){
-  if(!window.RTCPeerConnection)return hls();
-  label('Connecting live video…');
-  const pc=new RTCPeerConnection({iceServers:[]});
-  pc.addTransceiver('video',{direction:'recvonly'});
-  pc.ontrack=e=>{v.srcObject=e.streams[0];v.play().catch(()=>{});};
-  v.addEventListener('playing',playing('WebRTC'),{once:true});
-  const timer=setTimeout(()=>{if(!settled){try{pc.close();}catch(e){}v.srcObject=null;hls();}},6000);
+img.addEventListener('load',()=>{
+  if(transport==='mjpeg'){settled=true;everPlayed=true;failures=0;label('');}});
+img.addEventListener('error',()=>{
+  if(transport!=='mjpeg'||img.hidden)return;
+  // Replacing the src aborts the old stream and can fire error at
+  // once; only treat it as failure if nothing loaded shortly after.
+  setTimeout(()=>{
+    if(transport==='mjpeg'&&!settled&&img.complete&&!img.naturalWidth)
+      scheduleRetry();},1500);});
+function hls(gen){
+  if(gen!==generation)return;
+  if(!v.canPlayType('application/vnd.apple.mpegurl'))return mjpeg(gen);
+  transport='hls';settled=false;attemptStarted=Date.now();
+  closePc();v.srcObject=null;v.hidden=false;img.hidden=true;
+  connectingLabel();
+  v.src='/video.m3u8?r='+Date.now();
+  setTimeout(()=>{if(gen===generation&&transport==='hls'&&!settled
+    &&v.readyState<2)mjpeg(gen);},8000);
+  v.play().catch(()=>{});
+}
+async function webrtc(gen){
+  if(gen!==generation)return;
+  if(!window.RTCPeerConnection)return hls(gen);
+  transport='webrtc';settled=false;attemptStarted=Date.now();
+  closePc();connectingLabel();
+  const mine=new RTCPeerConnection({iceServers:[]});pc=mine;
+  mine.addTransceiver('video',{direction:'recvonly'});
+  mine.ontrack=e=>{if(gen!==generation)return;
+    v.removeAttribute('src');v.srcObject=e.streams[0];
+    v.hidden=false;img.hidden=true;v.play().catch(()=>{});};
+  mine.addEventListener('connectionstatechange',()=>{
+    if(gen!==generation||pc!==mine)return;
+    const s=mine.connectionState;
+    if(s==='failed'||s==='closed')reconnect();
+    else if(s==='disconnected'){
+      if(disconnectTimer)clearTimeout(disconnectTimer);
+      disconnectTimer=setTimeout(()=>{
+        if(pc===mine&&mine.connectionState==='disconnected')reconnect();
+      },3000);}
+    else if(s==='connected'&&disconnectTimer){
+      clearTimeout(disconnectTimer);disconnectTimer=null;}});
+  mine.addEventListener('iceconnectionstatechange',()=>{
+    if(gen===generation&&pc===mine
+      &&mine.iceConnectionState==='failed')reconnect();});
+  const timer=setTimeout(()=>{
+    if(gen===generation&&transport==='webrtc'&&!settled){
+      if(pc===mine)pc=null;try{mine.close();}catch(e){}hls(gen);}},6000);
   try{
-    const offer=await pc.createOffer();await pc.setLocalDescription(offer);
-    await new Promise(res=>{if(pc.iceGatheringState==='complete')res();
-      else pc.addEventListener('icegatheringstatechange',
-        ()=>{if(pc.iceGatheringState==='complete')res();});setTimeout(res,2500);});
+    const offer=await mine.createOffer();
+    await mine.setLocalDescription(offer);
+    await new Promise(res=>{if(mine.iceGatheringState==='complete')res();
+      else mine.addEventListener('icegatheringstatechange',
+        ()=>{if(mine.iceGatheringState==='complete')res();});
+      setTimeout(res,2500);});
+    if(gen!==generation){try{mine.close();}catch(e){}return;}
     const r=await fetch('/api/webrtc',{method:'POST',
-      headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
+      headers:{'Content-Type':'application/sdp'},
+      body:mine.localDescription.sdp});
     if(!r.ok)throw new Error('signaling '+r.status);
-    await pc.setRemoteDescription({type:'answer',sdp:await r.text()});
-  }catch(e){clearTimeout(timer);try{pc.close();}catch(_){}v.srcObject=null;hls();}
+    const answer=await r.text();
+    if(gen!==generation){try{mine.close();}catch(e){}return;}
+    await mine.setRemoteDescription({type:'answer',sdp:answer});
+  }catch(e){
+    clearTimeout(timer);
+    if(gen!==generation)return;
+    if(pc===mine)pc=null;try{mine.close();}catch(_){}hls(gen);}
 }
-if(v.dataset.webrtc==='1')webrtc();else hls();
+function start(kind){
+  clearTimers();generation++;const gen=generation;
+  settled=false;attemptStarted=Date.now();lastProgressAt=Date.now();
+  lastTime=-1;lastFrames=-1;
+  if(kind==='mjpeg')mjpeg(gen);
+  else if(kind==='hls')hls(gen);
+  else webrtc(gen);
+}
+// Soft reconnect: re-signal the transport that was working, keeping
+// the last frame on screen under a plain label. Never a page reload.
+function reconnect(){
+  if(document.hidden)return; // the visibility return handles it
+  const now=Date.now();
+  if(now-lastReconnectAt<2000)return;
+  lastReconnectAt=now;failures++;
+  start(transport||preferred);
+}
+function scheduleRetry(){
+  if(document.hidden||retryTimer)return;
+  const delay=Math.min(15000,2000*Math.pow(2,Math.min(failures,3)));
+  retryTimer=setTimeout(()=>{
+    retryTimer=null;lastReconnectAt=0;reconnect();},delay);
+}
+v.addEventListener('playing',()=>{
+  settled=true;everPlayed=true;failures=0;label('');
+  lastTime=-1;lastFrames=-1;noteProgress();});
+v.addEventListener('timeupdate',noteProgress);
+v.addEventListener('error',()=>{
+  if(transport==='hls'&&!settled)mjpeg(generation);
+  else if(settled)scheduleRetry();});
+// Returning to the page (app switch, lock screen, bfcache restore):
+// backgrounding kills the media session but leaves the last frame
+// frozen on screen. Nudge playback, and only re-signal if frames
+// truly are not advancing -- a healthy feed is left alone.
+function returned(force){
+  if(document.hidden)return;
+  const away=hiddenAt?Date.now()-hiddenAt:0;hiddenAt=0;
+  lastProgressAt=Date.now(); // watchdog grace while we check
+  if(force&&everPlayed){lastReconnectAt=0;reconnect();return;}
+  if(transport==='mjpeg'){
+    if(away>3000||!img.src||(img.complete&&!img.naturalWidth)){
+      lastReconnectAt=0;reconnect();}
+    return;}
+  if(pc&&['failed','closed','disconnected'].indexOf(pc.connectionState)>=0){
+    lastReconnectAt=0;reconnect();return;}
+  const t0=v.currentTime,f0=frames();
+  if(v.paused)v.play().catch(()=>{});
+  if(checkTimer)clearTimeout(checkTimer);
+  checkTimer=setTimeout(()=>{
+    checkTimer=null;
+    if(document.hidden)return;
+    const advanced=v.currentTime>t0+0.1||(f0>=0&&frames()>f0);
+    if(!advanced&&(everPlayed||away>3000)){
+      lastReconnectAt=0;reconnect();}
+  },1200);
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+    hiddenAt=Date.now();
+    if(checkTimer){clearTimeout(checkTimer);checkTimer=null;}
+  }else returned(false);});
+window.addEventListener('pagehide',()=>{hiddenAt=Date.now();});
+window.addEventListener('pageshow',e=>{if(e.persisted)returned(false);});
+window.addEventListener('focus',()=>returned(false));
+window.addEventListener('online',()=>returned(true));
+// Freeze watchdog while watching: no frame progress for 7s, or a
+// connect attempt that never lands in 20s, re-signals by itself.
+setInterval(()=>{
+  if(document.hidden)return;
+  noteProgress();
+  const now=Date.now();
+  if(settled&&transport!=='mjpeg'&&now-lastProgressAt>7000)reconnect();
+  else if(!settled&&now-attemptStarted>20000){
+    lastReconnectAt=0;reconnect();}
+},2000);
+start(preferred);
 })();
 </script>
 """

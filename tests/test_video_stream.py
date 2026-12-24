@@ -27,6 +27,23 @@ class TestVideoStream(unittest.TestCase):
         self.assertNotIn("Live porch camera feed", tailnet+public)
         self.assertIn("feedMode", tailnet)
 
+    def test_soft_auto_reconnect_on_return(self):
+        js = server.VIDEO_JS
+        # Returning to the page checks frame progress and re-signals
+        # a frozen feed by itself -- never a manual refresh/reload.
+        self.assertIn("visibilitychange", js)
+        self.assertIn("pageshow", js)
+        self.assertIn("online", js)
+        self.assertIn("Reconnecting live video", js)
+        self.assertIn("connectionState", js)
+        self.assertIn("lastProgressAt", js)  # freeze watchdog
+        self.assertIn("/stream?r=", js)      # MJPEG cache-bust
+        self.assertIn("/video.m3u8?r=", js)  # HLS cache-bust
+        self.assertNotIn("location.reload", js)
+        self.assertNotIn("Live video (", js)
+        # Viewer heartbeat is fresh on return too.
+        self.assertIn("visibilitychange", server.VIEWER_JS)
+
     def test_admin_controls_tap_nudge_hold_stop(self):
         self.assertIn("pointerdown", server.ADMIN_JS)
         self.assertIn("mode:'nudge'", server.ADMIN_JS)
