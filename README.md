@@ -46,6 +46,24 @@ SMS is sent with raw Twilio Programmable SMS (not Verify): with an
 allowlist, Verify's fraud guard adds cost without adding safety. A few
 codes a month costs well under $1/month.
 
+## Public route
+
+The family portal is public over Tailscale Funnel
+(`https://nucwol3-ssd.taile72a68.ts.net:10000/`) so family do not need
+Tailscale; the SMS allowlist is the gate, and the numbers themselves
+stay server-side only (non-allowlisted numbers get the same generic
+response and no code is ever sent). The public link is **view-only
+for everyone, including the admin profile**: control/settings APIs
+refuse Funnel traffic server-side, so pan/settings work only through
+the tailnet route (`:8500`), which stays Andrew's admin door. Hardening for the public route: generic
+code-request responses (no allowlist oracle), per-number/per-IP/global
+code rate limits using the Funnel-forwarded source IP, 5 code attempts,
+hashed codes/sessions, HttpOnly Secure SameSite cookies, CSP with
+framing limited to the Service Launcher, HSTS, no-referrer,
+camera/microphone/geolocation permissions denied, minimal public
+`/healthz`, and `/admin` refused on Funnel traffic entirely (its proxy
+peer is loopback, so address checks alone would not keep it private).
+
 ## Status
 
 v0.3.1 (Dec 23, 2026): go2rtc installed on the NUC, localhost-only
@@ -58,6 +76,9 @@ gitignored); while it is still the placeholder the portal keeps its
 honest stub, and filling it in activates the feed within ~10 seconds
 with no restart. PTZ still honestly returns 503 until the ONVIF
 control service is wired.
+
+v0.3.2 (Dec 23, 2026): public Funnel route with the hardening above;
+Service Launcher card added.
 
 v0.3.0 (Dec 23, 2026): SMS portal re-enabled with view-only family
 roles, a single admin, live viewer counter/people panel, and persistent

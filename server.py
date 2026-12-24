@@ -189,12 +189,20 @@ def feed_html():
     return ("<div class='stub'>Live feed coming soon — camera not installed yet.</div>")
 
 
-def viewer_body(user):
+def viewer_body(user, public=False):
     name = html.escape(user["name"])
     role = user["role"]
-    role_label = "Admin — can pan and change settings" if role == "admin" else "View only"
+    # The public Funnel link is view-only for everyone, admin included;
+    # pan/settings exist only on the tailnet route. The server enforces
+    # this in _require_admin; hiding controls here is just honesty.
+    if public:
+        role_label = "View only on this public link"
+    elif role == "admin":
+        role_label = "Admin — can pan and change settings"
+    else:
+        role_label = "View only"
     admin = ""
-    if role == "admin":
+    if role == "admin" and not public:
         settings = dict(DEFAULT_SETTINGS)
         settings.update(AUTH.get_settings())
         def options(key):
@@ -236,9 +244,33 @@ def viewer_body(user):
     {VIEWER_JS}"""
 
 
+SECURITY_HEADERS = {
+    # The Service Launcher (tailnet :8462) is the only page allowed to
+    # frame the portal; every other site gets frame-ancestors 'self'.
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; "
+        "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+        "form-action 'self'; base-uri 'none'; "
+        "frame-ancestors 'self' https://nucwol3-ssd.taile72a68.ts.net:8462"),
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Strict-Transport-Security": "max-age=31536000",
+}
+MAX_BODY = 16384
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def _security_headers(self):
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
+
+    def _is_funnel(self):
+        # Tailscale Funnel marks public-internet requests; Serve (tailnet)
+        # requests carry identity headers instead and no funnel marker.
+        return bool(self.headers.get("Tailscale-Funnel-Request"))
 
     def _send(self, status, body, ctype="text/html; charset=utf-8", extra=None):
         data = body.encode() if isinstance(body, str) else body
@@ -247,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        self._security_headers()
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -257,11 +289,16 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(status, json.dumps(obj), "application/json")
 
     def _ip(self):
-        if os.environ.get("PORCH_TRUST_XFF") == "1":
-            xff = self.headers.get("X-Forwarded-For", "")
-            if xff:
-                return xff.split(",")[0].strip()
-        return self.client_address[0]
+        # The app binds loopback only; Tailscale Serve/Funnel is the sole
+        # proxy in front and it *replaces* X-Forwarded-For with the real
+        # source address, so a loopback peer may trust it. That makes the
+        # per-IP code rate limit count real public visitors, not 127.0.0.1.
+        peer = self.client_address[0]
+        if peer.startswith("127.") or os.environ.get("PORCH_TRUST_XFF") == "1":
+            xff = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+            if xff and all(c in "0123456789abcdefABCDEF.:%_" for c in xff):
+                return xff
+        return peer
 
     def _token(self):
         jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
@@ -281,6 +318,14 @@ class Handler(BaseHTTPRequestHandler):
         user = self._require_user()
         if not user:
             return None
+        if self._is_funnel():
+            # Public link is view-only for everyone, even the admin
+            # profile. Pan/settings require the tailnet route.
+            AUTH.audit("control_denied_public", user["phone"], self._ip(), self.path)
+            self._json(403, {"ok": False,
+                             "error": "view-only on the public link: "
+                                      "pan/settings need the tailnet link"})
+            return None
         if user["role"] != "admin":
             AUTH.audit("control_denied_viewer", user["phone"], self._ip(), self.path)
             self._json(403, {"ok": False,
@@ -288,13 +333,18 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return user
 
+    def _length(self):
+        try:
+            return max(0, min(int(self.headers.get("Content-Length", 0)), MAX_BODY))
+        except ValueError:
+            return 0
+
     def _form(self):
-        length = int(self.headers.get("Content-Length", 0))
-        raw = self.rfile.read(length).decode()
+        raw = self.rfile.read(self._length()).decode(errors="replace")
         return {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
 
     def _json_body(self):
-        length = int(self.headers.get("Content-Length", 0))
+        length = self._length()
         if length <= 0:
             return {}
         try:
@@ -306,6 +356,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/healthz":
+            if self._is_funnel():
+                # Public liveness only: no version or allowlist counts.
+                return self._json(200, {"ok": True})
             try:
                 version = open(os.path.join(BASE, "VERSION")).read().strip()
             except OSError:
@@ -324,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, PAGE.format(body=body))
             user = self._user()
             if user:
-                return self._send(200, PAGE.format(body=viewer_body(user)))
+                return self._send(200, PAGE.format(body=viewer_body(user, public=self._is_funnel())))
             body = ("<h1>Porch Camera</h1><p>Enter your phone number and we'll "
                     "text you a sign-in code.</p>"
                     "<form method='post' action='/request-code'>"
@@ -350,6 +403,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "application/octet-stream"))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self._security_headers()
             self.end_headers()
             try:
                 while True:
@@ -380,7 +434,17 @@ class Handler(BaseHTTPRequestHandler):
                 "Location": "/",
                 "Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"})
         if path == "/admin":
-            if not (self.client_address[0].startswith(("127.", "100."))):
+            # Never on the public Funnel route (its proxy peer is loopback,
+            # so a client-address check alone would let the internet in).
+            # Tailnet: admin session required in SMS mode; local-only in
+            # tailnet mode.
+            if self._is_funnel():
+                return self._send(403, "admin is tailnet-only", "text/plain")
+            if AUTH_MODE == "sms":
+                user = self._user()
+                if not user or user["role"] != "admin":
+                    return self._send(403, "admin login required", "text/plain")
+            elif not (self.client_address[0].startswith(("127.", "100."))):
                 return self._send(403, "admin is local-only", "text/plain")
             sessions = AUTH.list_sessions()
             events = AUTH.recent_events(50)

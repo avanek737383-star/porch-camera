@@ -32,17 +32,27 @@ class ServerMode:
                 return r.status, r.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
-    def post(self, path, data=b"phone=6165550100", token=None, ctype=None):
+    def get_full(self, path, headers=None, token=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}")
+        if token: req.add_header("Cookie", f"porch_session={token}")
+        for k, v in (headers or {}).items(): req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=2) as r:
+                return r.status, r.read().decode(), dict(r.headers)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(), dict(e.headers)
+    def post(self, path, data=b"phone=6165550100", token=None, ctype=None, headers=None):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data)
         if token: req.add_header("Cookie", f"porch_session={token}")
         if ctype: req.add_header("Content-Type", ctype)
+        for k, v in (headers or {}).items(): req.add_header(k, v)
         try:
             with urllib.request.urlopen(req, timeout=2) as r:
                 return r.status, r.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
-    def post_json(self, path, obj, token=None):
-        return self.post(path, json.dumps(obj).encode(), token, "application/json")
+    def post_json(self, path, obj, token=None, headers=None):
+        return self.post(path, json.dumps(obj).encode(), token, "application/json", headers)
     def close(self):
         self.proc.terminate(); self.proc.wait(timeout=5)
         if os.path.exists(self.tmp): os.unlink(self.tmp)
@@ -78,6 +88,23 @@ class TestServerModes(unittest.TestCase):
             self.assertEqual(status, 401)
             status, body = srv.get("/healthz")
             self.assertIn('"auth_mode": "sms"', body)
+            # Public Funnel traffic: minimal health, no admin page, and
+            # the login page carries the security headers.
+            funnel = {"Tailscale-Funnel-Request": "?1",
+                      "X-Forwarded-For": "203.0.113.9"}
+            status, body, _ = srv.get_full("/healthz", funnel)
+            self.assertEqual(json.loads(body), {"ok": True})
+            self.assertEqual(srv.get_full("/admin", funnel)[0], 403)
+            self.assertEqual(srv.get("/admin")[0], 403)  # no admin session
+            status, body, headers = srv.get_full("/", funnel)
+            self.assertEqual(status, 200)
+            self.assertIn("Text me a code", body)
+            self.assertIn("frame-ancestors 'self'", headers["Content-Security-Policy"])
+            self.assertIn(":8462", headers["Content-Security-Policy"])
+            self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+            self.assertIn("microphone=()", headers["Permissions-Policy"])
+            self.assertIn("max-age=", headers["Strict-Transport-Security"])
+            self.assertNotIn("X-Frame-Options", headers)
         finally:
             srv.close()
 
@@ -123,6 +150,21 @@ class TestServerModes(unittest.TestCase):
             self.assertEqual(status, 200); self.assertIn('"night_mode": "off"', body)
             status, body = srv.post_json("/api/control", {"action": "pan_left"}, tokens["admin"])
             self.assertEqual(status, 503); self.assertIn("nothing moved", body)
+            # Public Funnel link is view-only even for the admin profile:
+            # no controls rendered, control/settings refused server-side.
+            funnel = {"Tailscale-Funnel-Request": "?1",
+                      "X-Forwarded-For": "203.0.113.9"}
+            status, body, _ = srv.get_full("/", funnel, tokens["admin"])
+            self.assertEqual(status, 200)
+            self.assertIn("View only on this public link", body)
+            self.assertNotIn("data-action", body)
+            self.assertEqual(srv.post_json("/api/control", {"action": "pan_left"},
+                                           tokens["admin"], funnel)[0], 403)
+            self.assertEqual(srv.post_json("/api/settings", {"night_mode": "on"},
+                                           tokens["admin"], funnel)[0], 403)
+            self.assertEqual(srv.get_full("/api/settings", funnel,
+                                          tokens["admin"])[0], 403)
+            self.assertEqual(srv.get_full("/admin", funnel, tokens["admin"])[0], 403)
             status, body = srv.get("/healthz")
             self.assertIn('"viewers": 1', body); self.assertIn('"admins": 1', body)
         finally:
