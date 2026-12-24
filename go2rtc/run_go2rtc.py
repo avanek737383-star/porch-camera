@@ -57,8 +57,9 @@ rtsp:
 webrtc:
   listen: 127.0.0.1:8555
 streams:
-  porch: rtsp://{auth}/stream2#video
-  porch_hd: rtsp://{auth}/stream1#video
+  porch: rtsp://{auth}/stream2#video=copy
+  porch_hd: rtsp://{auth}/stream1#video=copy
+  porch_mjpeg: ffmpeg:porch#video=mjpeg#width=1280
 log:
   level: info
 """
