@@ -100,3 +100,14 @@ Copy `.env.example` to `porch.env` on the server with real values
 (never commit them), then `python3 server.py`. In SMS mode,
 `SMS_MODE=dry-run` logs codes instead of texting.
 Tests: `python3 -m unittest discover -s tests`.
+
+## Pure video stream (v0.3.5)
+
+The feed is a real H.264 video stream with no audio track, not just
+JPEG frames. Transports, in order: WebRTC on the tailnet route
+(signaling proxied by this app after auth; media is UDP to the NUC
+tailnet address only), HLS on the public route (native in Safari/iOS;
+playlists and segments proxied by this app after SMS auth, so go2rtc
+stays localhost-only), and MJPEG `/stream` as the last-resort
+fallback. Public remains view-only; WebRTC signaling is refused on
+the public route entirely.

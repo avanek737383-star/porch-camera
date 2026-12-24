@@ -14,10 +14,15 @@ The route is distinguished server-side by the Tailscale-Funnel-Request
 marker Funnel adds; the app binds loopback so Serve/Funnel is the only
 way in. AUTH_MODE=tailnet additionally disables the public SMS path.
 
-Stream: /stream is a stub until the camera password is filled in.
-GO2RTC_URL may be set ahead of time; it only takes effect once
-go2rtc/camera.env holds a real password, so the stub stays honest
-until then. The go2rtc feed is video-only (audio stripped). Camera control
+Stream: pure H.264 video, no audio track, three transports in order:
+WebRTC on the tailnet route (lowest latency; UDP to the NUC's tailnet
+address, signaling proxied here after auth), HLS on the public route
+(native in Safari/iOS, ~1-2s behind live; playlists/segments proxied
+here after auth so go2rtc itself stays localhost-only), and the MJPEG
+/stream as last-resort fallback. All three are stubs until the camera
+password is filled in. GO2RTC_URL may be set ahead of time; it only
+takes effect once go2rtc/camera.env holds a real password, so the stub
+stays honest until then. Camera control
 similarly forwards to PORCH_CONTROL_URL when set; until then an admin
 control attempt honestly returns 503 instead of pretending it moved.
 """
@@ -25,6 +30,7 @@ import base64
 import html
 import json
 import os
+import re
 import secrets
 import urllib.parse
 import urllib.request
@@ -41,6 +47,7 @@ if AUTH_MODE not in ("tailnet", "sms"):
     AUTH_MODE = "sms"  # fail closed on a typo
 SMS_MODE = os.environ.get("SMS_MODE", "dry-run")
 GO2RTC_URL = os.environ.get("GO2RTC_URL", "")
+GO2RTC_API = os.environ.get("GO2RTC_API", "http://127.0.0.1:1984").rstrip("/")
 CONTROL_URL = os.environ.get("PORCH_CONTROL_URL", "")
 CAMERA_ENV = os.environ.get(
     "PORCH_CAMERA_ENV", os.path.join(BASE, "go2rtc", "camera.env"))
@@ -216,10 +223,63 @@ document.getElementById('settingsForm').addEventListener('submit',ev=>{
 </script>
 """
 
+VIDEO_JS = """
+<script>
+(function(){
+const v=document.getElementById('feedVideo');
+const img=document.getElementById('feedMjpeg');
+const mode=document.getElementById('feedMode');
+if(!v)return;
+let settled=false;
+function label(t){mode.textContent=t;}
+function mjpeg(){if(settled&&img.src)return;settled=true;try{v.pause();}catch(e){}
+  v.hidden=true;img.hidden=false;if(!img.src)img.src='/stream';
+  label('Live video (compatibility mode)');}
+function playing(kind){return function(){settled=true;label('Live video ('+kind+')');};}
+function hls(){
+  if(v.canPlayType('application/vnd.apple.mpegurl')){
+    label('Connecting live video…');v.src='/video.m3u8';
+    v.addEventListener('playing',playing('HLS'),{once:true});
+    v.addEventListener('error',mjpeg,{once:true});
+    setTimeout(()=>{if(!settled&&v.readyState<2)mjpeg();},8000);
+    v.play().catch(()=>{});
+  }else mjpeg();
+}
+async function webrtc(){
+  if(!window.RTCPeerConnection)return hls();
+  label('Connecting live video…');
+  const pc=new RTCPeerConnection({iceServers:[]});
+  pc.addTransceiver('video',{direction:'recvonly'});
+  pc.ontrack=e=>{v.srcObject=e.streams[0];v.play().catch(()=>{});};
+  v.addEventListener('playing',playing('WebRTC'),{once:true});
+  const timer=setTimeout(()=>{if(!settled){try{pc.close();}catch(e){}v.srcObject=null;hls();}},6000);
+  try{
+    const offer=await pc.createOffer();await pc.setLocalDescription(offer);
+    await new Promise(res=>{if(pc.iceGatheringState==='complete')res();
+      else pc.addEventListener('icegatheringstatechange',
+        ()=>{if(pc.iceGatheringState==='complete')res();});setTimeout(res,2500);});
+    const r=await fetch('/api/webrtc',{method:'POST',
+      headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
+    if(!r.ok)throw new Error('signaling '+r.status);
+    await pc.setRemoteDescription({type:'answer',sdp:await r.text()});
+  }catch(e){clearTimeout(timer);try{pc.close();}catch(_){}v.srcObject=null;hls();}
+}
+if(v.dataset.webrtc==='1')webrtc();else hls();
+})();
+</script>
+"""
 
-def feed_html():
+
+def feed_html(public=False):
     if effective_go2rtc_url():
-        return "<img class='feed' src='/stream' alt='Live porch camera feed'>"
+        # Pure H.264 video element first (WebRTC tailnet / HLS public),
+        # MJPEG <img> only as the fallback the script reveals on failure.
+        rtc = "0" if public else "1"
+        return ("<video class='feed' id='feedVideo' data-webrtc='" + rtc + "' "
+                "autoplay muted playsinline aria-label='Live porch camera feed'></video>"
+                "<img class='feed' id='feedMjpeg' hidden alt='Live porch camera feed'>"
+                "<p class='muted' id='feedMode' role='status'>Connecting live video…</p>"
+                + VIDEO_JS)
     return ("<div class='stub'>Live feed coming soon — camera not installed yet.</div>")
 
 
@@ -272,17 +332,30 @@ def viewer_body(user, public=False):
       <p><strong>Total visits:</strong> <span id="totalVisits">–</span></p>
       <h2>Recent visits</h2><ul id="recentVisits"></ul>
     </section>
-    {feed_html()}
+    {feed_html(public=public)}
     {admin}
     <p><a href="/logout">Sign out</a></p>
     {VIEWER_JS}"""
+
+
+
+_HLS_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_HLS_N = re.compile(r"^[0-9]{1,10}$")
+
+
+def rewrite_hls_playlist(text):
+    """Point go2rtc's relative HLS URLs at this app's authed proxy routes."""
+    text = text.replace("hls/playlist.m3u8?", "/hls/playlist.m3u8?")
+    text = text.replace("segment.ts?", "/hls/segment.ts?")
+    return text
 
 
 SECURITY_HEADERS = {
     # The Service Launcher (tailnet :8462) is the only page allowed to
     # frame the portal; every other site gets frame-ancestors 'self'.
     "Content-Security-Policy": (
-        "default-src 'self'; img-src 'self' data:; "
+        "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; "
+        "connect-src 'self'; "
         "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
         "form-action 'self'; base-uri 'none'; "
         "frame-ancestors 'self' https://nucwol3-ssd.taile72a68.ts.net:8462"),
@@ -414,6 +487,8 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True, "version": version, "auth_mode": AUTH_MODE,
                 "sms_mode": SMS_MODE if AUTH_MODE == "sms" else "dormant",
                 "stream": "go2rtc" if effective_go2rtc_url() else "stub",
+                "video": (["webrtc-tailnet", "hls", "mjpeg-fallback"]
+                          if effective_go2rtc_url() else []),
                 "allowlist": {"viewers": roles.count("viewer"),
                               "admins": roles.count("admin")}})
         if path == "/":
@@ -459,6 +534,36 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             finally:
                 resp.close()
+        if path in ("/video.m3u8", "/hls/playlist.m3u8", "/hls/segment.ts"):
+            if not self._user():
+                return self._send(401, "login required", "text/plain")
+            if not effective_go2rtc_url():
+                return self._send(503, "camera not installed yet (stub)", "text/plain")
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if path == "/video.m3u8":
+                upstream = GO2RTC_API + "/api/stream.m3u8?src=porch"
+            else:
+                sid = query.get("id", [""])[0]
+                if not _HLS_ID.match(sid):
+                    return self._send(400, "bad stream id", "text/plain")
+                if path == "/hls/playlist.m3u8":
+                    upstream = f"{GO2RTC_API}/api/hls/playlist.m3u8?id={sid}"
+                else:
+                    n = query.get("n", [""])[0]
+                    if not _HLS_N.match(n):
+                        return self._send(400, "bad segment", "text/plain")
+                    upstream = f"{GO2RTC_API}/api/hls/segment.ts?id={sid}&n={n}"
+            try:
+                with urllib.request.urlopen(upstream, timeout=10) as resp:
+                    data = resp.read()
+                    ctype = resp.headers.get("Content-Type",
+                                             "application/octet-stream")
+            except Exception as exc:  # noqa: BLE001
+                return self._send(502, f"stream unavailable: {exc}", "text/plain")
+            if path.endswith(".m3u8"):
+                data = rewrite_hls_playlist(data.decode(errors="replace")).encode()
+                ctype = "application/vnd.apple.mpegurl"
+            return self._send(200, data, ctype)
         if path == "/api/viewers":
             if not self._require_user():
                 return
@@ -571,6 +676,28 @@ class Handler(BaseHTTPRequestHandler):
                        ",".join(sorted(updates)))
             return self._json(200, {"ok": True, "settings": settings,
                                     "message": "Settings saved."})
+        if path == "/api/webrtc":
+            # WebRTC signaling is tailnet-only: the media itself rides UDP
+            # to the NUC's tailnet address, which the public Funnel route
+            # cannot (and must not) reach. Public viewers get HLS/MJPEG.
+            if self._is_funnel():
+                return self._json(403, {"ok": False,
+                                        "error": "WebRTC is tailnet-only"})
+            if not self._require_user():
+                return
+            if not effective_go2rtc_url():
+                return self._json(503, {"ok": False, "error": "camera not installed yet"})
+            offer = self.rfile.read(self._length())
+            try:
+                req = urllib.request.Request(
+                    GO2RTC_API + "/api/webrtc?src=porch", data=offer,
+                    headers={"Content-Type": "application/sdp"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    answer = resp.read()
+            except Exception as exc:  # noqa: BLE001
+                return self._json(502, {"ok": False,
+                                        "error": f"WebRTC unavailable: {exc}"})
+            return self._send(200, answer, "application/sdp")
         form = self._form()
         if path == "/request-code":
             phone = form.get("phone", "")
