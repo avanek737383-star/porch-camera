@@ -9,3 +9,5 @@ go2rtc/go2rtc.yaml
 go2rtc/bin/
 go2rtc/*.log
 .tailnet-session
+
+*.log
