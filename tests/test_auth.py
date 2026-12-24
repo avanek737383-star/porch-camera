@@ -2,7 +2,8 @@ import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from auth import Auth, normalize_phone
 
-ALLOW = {"+16165550100": "Test Mom", "+16165550101": "Test Dad"}
+ALLOW = {"+16165550100": "Dad", "+16165550101": {"name": "Andrew", "role": "admin"},
+         "+16165550102": {"name": "Mom", "role": "bogus"}}
 
 class FakeClock:
     def __init__(self): self.t = 1_700_000_000.0
@@ -27,7 +28,8 @@ class TestAuth(unittest.TestCase):
         self.assertEqual(status, "ok"); self.assertEqual(len(code), 6)
         token = self.auth.verify_code("6165550100", code, "1.2.3.4", "ua")
         self.assertTrue(token)
-        self.assertEqual(self.auth.session_user(token)["name"], "Test Mom")
+        self.assertEqual(self.auth.session_user(token)["name"], "Dad")
+        self.assertEqual(self.auth.session_user(token)["role"], "viewer")
         # code is single-use
         self.assertIsNone(self.auth.verify_code("6165550100", code, "1.2.3.4"))
 
@@ -68,6 +70,51 @@ class TestAuth(unittest.TestCase):
         _, code = self.auth.request_code("6165550100", "1.2.3.4")
         row = self.auth.db.execute("SELECT code_hash FROM codes").fetchone()
         self.assertNotIn(code, row["code_hash"])
+
+    def login(self, phone):
+        _, code = self.auth.request_code(phone, "1.2.3.4")
+        return self.auth.verify_code(phone, code, "1.2.3.4", "ua")
+
+    def test_roles_fail_closed_to_viewer(self):
+        admin = self.login("6165550101")
+        self.assertEqual(self.auth.session_user(admin)["role"], "admin")
+        bogus = self.login("6165550102")
+        self.assertEqual(self.auth.session_user(bogus)["role"], "viewer")
+
+    def test_removed_from_allowlist_kills_session(self):
+        token = self.login("6165550100")
+        del self.auth.allowlist["+16165550100"]
+        self.assertIsNone(self.auth.session_user(token))
+        self.assertIsNone(self.auth.heartbeat(token))
+
+    def test_presence_visits_and_snapshot_have_no_phones(self):
+        dad = self.login("6165550100")
+        snap = self.auth.heartbeat(dad, "1.2.3.4", "ua")
+        self.assertEqual(snap["active_count"], 1)
+        self.assertEqual(snap["total_visits"], 1)
+        self.assertEqual(snap["viewers"][0]["name"], "Dad")
+        self.assertEqual(snap["viewers"][0]["viewing_since"], self.clock.t)
+        self.assertNotIn("6165550100", str(snap))
+        # Same continuous stretch: heartbeat does not recount the visit.
+        self.clock.t += 10
+        snap = self.auth.heartbeat(dad)
+        self.assertEqual(snap["total_visits"], 1)
+        # Silence past the gap: a new counted visit, old one closed.
+        self.clock.t += 200
+        self.assertEqual(self.auth.viewer_snapshot()["active_count"], 0)
+        snap = self.auth.heartbeat(dad)
+        self.assertEqual(snap["active_count"], 1)
+        self.assertEqual(snap["total_visits"], 2)
+        self.assertEqual(len(snap["recent_visits"]), 2)
+        self.assertFalse(snap["recent_visits"][1]["active"])
+        self.auth.leave(dad)
+        self.assertEqual(self.auth.viewer_snapshot()["active_count"], 0)
+        self.assertEqual(self.auth.viewer_snapshot()["total_visits"], 2)
+
+    def test_settings_round_trip(self):
+        self.auth.set_settings({"night_mode": "on"}, "Andrew")
+        self.assertEqual(self.auth.get_settings()["night_mode"], "on")
+
 
 if __name__ == "__main__":
     unittest.main()

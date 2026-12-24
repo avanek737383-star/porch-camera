@@ -1,9 +1,9 @@
 # Porch Camera
 
-A subscription-free porch camera page for family. Default access is
-tailnet-only (no login/code; Tailscale membership is the auth). An
-allowlist SMS-code login for a public page is built and proven, kept
-dormant behind `AUTH_MODE=sms`. No vendor app, no monthly fee.
+A subscription-free porch camera page for family. Access is an
+allowlist SMS-code login with least-privilege roles: family members are
+view-only, and only the admin profile may pan the camera or change
+settings. No vendor app, no monthly fee.
 
 ## How it works
 
@@ -12,22 +12,35 @@ internet) -> Frigate/go2rtc on a home server -> this app -> HTTPS page
 via Tailscale Serve. The camera vendor's app is used once for setup,
 then deleted; this page is the only interface.
 
-- **Tailnet mode (default):** `AUTH_MODE=tailnet` serves the page and
-  stream with no sign-in; the service binds localhost and is only
-  reachable through Tailscale Serve.
-- **SMS mode (dormant):** `AUTH_MODE=sms` re-enables the login below.
-
-- **Allowlist-only login:** only pre-approved phone numbers can request a
-  code. Anyone else gets a generic response and no text is sent, which
-  prevents SMS-pumping abuse.
+- **Allowlist-only login:** only pre-approved phone numbers can request
+  a code. Anyone else gets a generic response and no text is sent,
+  which prevents SMS-pumping abuse. Real numbers live only in the
+  server-side env file, never in this repo.
+- **Roles / least privilege:** a plain name in the allowlist is a
+  viewer. Only an explicit `{"role": "admin"}` profile can use
+  `/api/control` (pan/zoom) or read/write `/api/settings`; viewers get
+  a server-side 403 even if they craft the request by hand. Hiding the
+  buttons is presentation, not the security boundary. Removing a
+  number from the allowlist kills its existing sessions immediately.
+- **Who is viewing:** the people button shows a live viewer counter.
+  Tapping it lists named viewers and how long each has been viewing,
+  plus a persistent ticketing-style total of viewing visits and a
+  recent-visit log (names and times only, never phone numbers). A
+  visit is one continuous viewing stretch; returning after a silence
+  gap counts as a new visit.
 - **Codes:** 6 digits, 10-minute expiry, 5 attempts, stored hashed
   (HMAC-SHA256), single use.
 - **Rate limits:** per number (3/hour, 10/day), per IP, and a global
   daily cap.
 - **Sessions:** 30-day HttpOnly Secure SameSite cookie, revocable.
-- **Audit log:** logins, code requests, and failures are recorded.
-- **Admin** (`/admin`) is local/tailnet-only and must never be routed by
-  the public endpoint.
+- **Audit log:** logins, code requests, failures, visits, denied
+  viewer control attempts, and admin control/settings actions.
+- **Admin page** (`/admin`) is local/tailnet-only and must never be
+  routed by a public endpoint. Phone numbers there are masked.
+- **Tailnet mode:** `AUTH_MODE=tailnet` still exists (no sign-in,
+  Tailscale membership is the auth), but the deployed family portal
+  runs `AUTH_MODE=sms` so identity, roles, and the viewer counter work
+  per person instead of per network.
 
 SMS is sent with raw Twilio Programmable SMS (not Verify): with an
 allowlist, Verify's fraud guard adds cost without adding safety. A few
@@ -35,9 +48,11 @@ codes a month costs well under $1/month.
 
 ## Status
 
-v0.2.0: tailnet-only by default; SMS login proven live Dec 21, 2026,
-then retired behind `AUTH_MODE=sms`. Feed stubbed until the camera
-arrives. Set `GO2RTC_URL` to proxy the real stream.
+v0.3.0 (Dec 23, 2026): SMS portal re-enabled with view-only family
+roles, a single admin, live viewer counter/people panel, and persistent
+visit totals. Feed and PTZ remain stubbed until the camera is wired;
+admin control honestly returns 503 until `PORCH_CONTROL_URL` is set,
+and settings already persist server-side.
 
 ## Run
 

@@ -4,15 +4,16 @@
 Config via environment (see .env.example). Real values live in a
 server-side env file, never in the repo.
 
-AUTH_MODE=tailnet (default, chosen Dec 21, 2026): no login/code. The
-service binds localhost and is only reachable via Tailscale Serve, so
-tailnet membership is the authentication. AUTH_MODE=sms re-enables the
-allowlist SMS-code login (proven live Dec 21, 2026, now dormant);
-SMS_MODE=dry-run then logs codes, SMS_MODE=twilio sends for real via
-raw Programmable SMS.
+AUTH_MODE=sms: allowlist SMS-code login. Every allowlisted person is a
+viewer by default; only an explicit {"role": "admin"} profile may pan
+the camera or change settings, and that is enforced on the server for
+every control/settings request (hiding buttons is not the security).
+AUTH_MODE=tailnet: no login/code, localhost behind Tailscale Serve.
 
-Stream: /stream is a stub until the camera arrives. When Frigate/go2rtc
-is up, set GO2RTC_URL and /stream proxies it (gated by AUTH_MODE).
+Stream: /stream is a stub until the camera is wired. When Frigate/go2rtc
+is up, set GO2RTC_URL and /stream proxies it after auth. Camera control
+similarly forwards to PORCH_CONTROL_URL when set; until then an admin
+control attempt honestly returns 503 instead of pretending it moved.
 """
 import base64
 import html
@@ -23,7 +24,7 @@ import urllib.request
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from auth import Auth, normalize_phone
+from auth import Auth, normalize_phone, normalize_profile
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 HOST = os.environ.get("PORCH_HOST", "127.0.0.1")
@@ -33,16 +34,26 @@ if AUTH_MODE not in ("tailnet", "sms"):
     AUTH_MODE = "sms"  # fail closed on a typo
 SMS_MODE = os.environ.get("SMS_MODE", "dry-run")
 GO2RTC_URL = os.environ.get("GO2RTC_URL", "")
+CONTROL_URL = os.environ.get("PORCH_CONTROL_URL", "")
 COOKIE = "porch_session"
+CONTROL_ACTIONS = ("pan_left", "pan_right", "pan_up", "pan_down",
+                   "pan_home", "zoom_in", "zoom_out")
+SETTING_CHOICES = {
+    "night_mode": ("auto", "on", "off"),
+    "motion_alerts": ("on", "off"),
+}
+DEFAULT_SETTINGS = {"night_mode": "auto", "motion_alerts": "on"}
 
 
 def load_allowlist():
-    raw = os.environ.get("PORCH_ALLOWLIST", "{}")  # {"+1...": "Name"}
+    """PORCH_ALLOWLIST JSON: phone -> "Name" (viewer) or
+    {"name": "Name", "role": "viewer"|"admin"}. Server-side only."""
+    raw = os.environ.get("PORCH_ALLOWLIST", "{}")
     out = {}
-    for phone, name in json.loads(raw).items():
+    for phone, value in json.loads(raw).items():
         norm = normalize_phone(phone)
         if norm:
-            out[norm] = name
+            out[norm] = normalize_profile(value)
     return out
 
 
@@ -74,17 +85,131 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Porch Camera</title>
 <style>
 body{{font-family:system-ui,sans-serif;margin:0;background:#0b1220;color:#e8eef7;
-display:flex;min-height:100vh;align-items:center;justify-content:center}}
-.card{{background:#131d31;padding:2rem;border-radius:16px;max-width:22rem;width:92%}}
-h1{{font-size:1.4rem;margin:0 0 .5rem}} p{{color:#9fb2cc;line-height:1.5}}
-input{{width:100%;box-sizing:border-box;padding:.8rem;font-size:1.1rem;border-radius:10px;
+display:flex;min-height:100vh;align-items:center;justify-content:center;padding:1rem;box-sizing:border-box}}
+.card{{background:#131d31;padding:1.5rem;border-radius:16px;max-width:34rem;width:100%;box-sizing:border-box}}
+h1{{font-size:1.4rem;margin:0}} p{{color:#9fb2cc;line-height:1.5}}
+input,select{{width:100%;box-sizing:border-box;padding:.8rem;font-size:1.1rem;border-radius:10px;
 border:1px solid #2b3c5c;background:#0b1220;color:#fff;margin:.5rem 0}}
-button{{width:100%;padding:.8rem;font-size:1.05rem;border:0;border-radius:10px;
+button{{padding:.8rem 1rem;font-size:1rem;border:0;border-radius:10px;
 background:#2563eb;color:#fff;cursor:pointer}}
+button.wide{{width:100%}} button.secondary{{background:#24365a}}
 .msg{{color:#fbbf24}} .stub{{background:#0b1220;border:1px dashed #2b3c5c;border-radius:12px;
 padding:3rem 1rem;text-align:center;color:#9fb2cc}}
-a{{color:#93c5fd}}
+.feed{{width:100%;border-radius:12px;background:#000;display:block}}
+a{{color:#93c5fd}} .topbar{{display:flex;align-items:center;justify-content:space-between;gap:1rem}}
+.people{{position:relative;background:#24365a;border-radius:999px;padding:.55rem .8rem;font-size:1.05rem}}
+.badge{{background:#2563eb;border-radius:999px;padding:.05rem .45rem;font-weight:700}}
+.role{{display:inline-block;border:1px solid #2b3c5c;border-radius:999px;padding:.15rem .6rem;color:#bfdbfe}}
+.panel{{background:#0b1220;border:1px solid #2b3c5c;border-radius:12px;padding:1rem;margin:1rem 0}}
+.panel h2{{font-size:1.05rem;margin:.2rem 0 .6rem}} .panel ul{{margin:.4rem 0;padding-left:1.2rem;color:#cbd5e1}}
+.controls{{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;margin:1rem 0}}
+.controls button{{background:#24365a}} .status{{min-height:1.5rem;color:#fbbf24}}
+label{{color:#cbd5e1}} .muted{{color:#9fb2cc;font-size:.92rem}}
 </style></head><body><div class="card">{body}</div></body></html>"""
+
+VIEWER_JS = """
+<script>
+const countEl=document.getElementById('viewerCount');
+const panel=document.getElementById('peoplePanel');
+const listEl=document.getElementById('viewerList');
+const totalEl=document.getElementById('totalVisits');
+const recentEl=document.getElementById('recentVisits');
+function fmt(ts){return new Date(ts*1000).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});}
+function since(ts){const s=Math.max(0,Math.floor(Date.now()/1000-ts));if(s<60)return s+'s';const m=Math.floor(s/60);if(m<60)return m+'m';return Math.floor(m/60)+'h '+(m%60)+'m';}
+function render(data){
+  countEl.textContent=data.active_count;
+  totalEl.textContent=data.total_visits;
+  listEl.replaceChildren();
+  if(!data.viewers.length){const li=document.createElement('li');li.textContent='Nobody else is viewing right now.';listEl.append(li);}
+  for(const v of data.viewers){const li=document.createElement('li');
+    li.textContent=v.name+' ('+v.role+') — viewing since '+fmt(v.viewing_since)+' ('+since(v.viewing_since)+')'+(v.sessions>1?' · '+v.sessions+' screens':'');
+    listEl.append(li);}
+  recentEl.replaceChildren();
+  for(const v of data.recent_visits){const li=document.createElement('li');
+    li.textContent=v.name+' — '+fmt(v.started_at)+(v.active?' · still viewing':' · last seen '+fmt(v.last_seen_at));
+    recentEl.append(li);}
+}
+async function heartbeat(){
+  try{const r=await fetch('/api/presence',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  if(r.ok)render(await r.json());}catch(e){}
+}
+document.getElementById('peopleBtn').addEventListener('click',()=>{
+  panel.hidden=!panel.hidden; if(!panel.hidden)heartbeat();});
+heartbeat(); setInterval(heartbeat,10000);
+window.addEventListener('pagehide',()=>{navigator.sendBeacon('/api/leave','{}');});
+</script>
+"""
+
+ADMIN_JS = """
+<script>
+const statusEl=document.getElementById('controlStatus');
+async function postJson(url,data){
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  let body={}; try{body=await r.json();}catch(e){}
+  statusEl.textContent=body.message||body.error||('Request finished ('+r.status+').');
+}
+document.querySelectorAll('[data-action]').forEach(btn=>btn.addEventListener('click',()=>{
+  statusEl.textContent='Sending '+btn.textContent.trim()+'…';
+  postJson('/api/control',{action:btn.dataset.action});}));
+document.getElementById('settingsForm').addEventListener('submit',ev=>{
+  ev.preventDefault(); statusEl.textContent='Saving settings…';
+  postJson('/api/settings',{night_mode:document.getElementById('nightMode').value,
+    motion_alerts:document.getElementById('motionAlerts').value});});
+</script>
+"""
+
+
+def feed_html():
+    if GO2RTC_URL:
+        return "<img class='feed' src='/stream' alt='Live porch camera feed'>"
+    return ("<div class='stub'>Live feed coming soon — camera not installed yet.</div>")
+
+
+def viewer_body(user):
+    name = html.escape(user["name"])
+    role = user["role"]
+    role_label = "Admin — can pan and change settings" if role == "admin" else "View only"
+    admin = ""
+    if role == "admin":
+        settings = dict(DEFAULT_SETTINGS)
+        settings.update(AUTH.get_settings())
+        def options(key):
+            return "".join(
+                f"<option value='{v}'{' selected' if settings.get(key) == v else ''}>{v}</option>"
+                for v in SETTING_CHOICES[key])
+        admin = f"""
+        <section aria-label="Camera controls">
+        <div class="controls">
+          <span></span><button type="button" data-action="pan_up">▲ Up</button><span></span>
+          <button type="button" data-action="pan_left">◀ Left</button>
+          <button type="button" data-action="pan_home">⌂ Home</button>
+          <button type="button" data-action="pan_right">Right ▶</button>
+          <button type="button" data-action="zoom_out">− Zoom</button>
+          <button type="button" data-action="pan_down">▼ Down</button>
+          <button type="button" data-action="zoom_in">+ Zoom</button>
+        </div>
+        <form id="settingsForm">
+          <label>Night mode <select id="nightMode">{options('night_mode')}</select></label>
+          <label>Motion alerts <select id="motionAlerts">{options('motion_alerts')}</select></label>
+          <button class="wide" type="submit">Save settings</button>
+        </form>
+        <p class="status" id="controlStatus" role="status"></p>
+        </section>
+        {ADMIN_JS}"""
+    return f"""
+    <div class="topbar"><h1>Porch Camera</h1>
+      <button class="people" id="peopleBtn" type="button" aria-label="See who is viewing">
+        👥 <span class="badge" id="viewerCount">–</span></button></div>
+    <p>Hi {name}. <span class="role">{role_label}</span></p>
+    <section class="panel" id="peoplePanel" hidden aria-label="People viewing">
+      <h2>Viewing now</h2><ul id="viewerList"></ul>
+      <p><strong>Total visits:</strong> <span id="totalVisits">–</span></p>
+      <h2>Recent visits</h2><ul id="recentVisits"></ul>
+    </section>
+    {feed_html()}
+    {admin}
+    <p><a href="/logout">Sign out</a></p>
+    {VIEWER_JS}"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -104,24 +229,55 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _json(self, status, obj):
+        return self._send(status, json.dumps(obj), "application/json")
+
     def _ip(self):
-        # Behind Tailscale Serve / tunnel the peer is local; trust XFF only
-        # when explicitly enabled (public endpoint sets it).
         if os.environ.get("PORCH_TRUST_XFF") == "1":
             xff = self.headers.get("X-Forwarded-For", "")
             if xff:
                 return xff.split(",")[0].strip()
         return self.client_address[0]
 
-    def _user(self):
+    def _token(self):
         jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
         morsel = jar.get(COOKIE)
-        return AUTH.session_user(morsel.value if morsel else None)
+        return morsel.value if morsel else None
+
+    def _user(self):
+        return AUTH.session_user(self._token())
+
+    def _require_user(self):
+        user = self._user() if AUTH_MODE == "sms" else None
+        if not user:
+            self._json(401, {"ok": False, "error": "login required"})
+        return user
+
+    def _require_admin(self):
+        user = self._require_user()
+        if not user:
+            return None
+        if user["role"] != "admin":
+            AUTH.audit("control_denied_viewer", user["phone"], self._ip(), self.path)
+            self._json(403, {"ok": False,
+                             "error": "view-only access: only the admin can do that"})
+            return None
+        return user
 
     def _form(self):
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length).decode()
         return {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
+
+    def _json_body(self):
+        length = int(self.headers.get("Content-Length", 0))
+        if length <= 0:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(length).decode() or "{}")
+            return data if isinstance(data, dict) else {}
+        except (ValueError, UnicodeDecodeError):
+            return {}
 
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -130,28 +286,27 @@ class Handler(BaseHTTPRequestHandler):
                 version = open(os.path.join(BASE, "VERSION")).read().strip()
             except OSError:
                 version = "unknown"
-            return self._send(200, json.dumps(
-                {"ok": True, "version": version, "auth_mode": AUTH_MODE,
-                 "sms_mode": SMS_MODE if AUTH_MODE == "sms" else "dormant",
-                 "stream": "go2rtc" if GO2RTC_URL else "stub"}), "application/json")
+            roles = [p["role"] for p in AUTH.allowlist.values()]
+            return self._json(200, {
+                "ok": True, "version": version, "auth_mode": AUTH_MODE,
+                "sms_mode": SMS_MODE if AUTH_MODE == "sms" else "dormant",
+                "stream": "go2rtc" if GO2RTC_URL else "stub",
+                "allowlist": {"viewers": roles.count("viewer"),
+                              "admins": roles.count("admin")}})
         if path == "/":
             if AUTH_MODE == "tailnet":
                 body = ("<h1>Porch Camera</h1><p>Tailnet access — "
-                        "no sign-in code needed.</p>"
-                        "<div class='stub'>Live feed coming soon — camera not installed yet.</div>")
+                        "no sign-in code needed.</p>" + feed_html())
                 return self._send(200, PAGE.format(body=body))
             user = self._user()
             if user:
-                body = (f"<h1>Porch Camera</h1><p>Hi {html.escape(user['name'])}.</p>"
-                        "<div class='stub'>Live feed coming soon — camera not installed yet.</div>"
-                        "<p><a href='/logout'>Sign out</a></p>")
-            else:
-                body = ("<h1>Porch Camera</h1><p>Enter your phone number and we'll "
-                        "text you a sign-in code.</p>"
-                        "<form method='post' action='/request-code'>"
-                        "<input name='phone' type='tel' autocomplete='tel' "
-                        "placeholder='(616) 555-0100' required>"
-                        "<button>Text me a code</button></form>")
+                return self._send(200, PAGE.format(body=viewer_body(user)))
+            body = ("<h1>Porch Camera</h1><p>Enter your phone number and we'll "
+                    "text you a sign-in code.</p>"
+                    "<form method='post' action='/request-code'>"
+                    "<input name='phone' type='tel' autocomplete='tel' "
+                    "placeholder='(616) 555-0100' required>"
+                    "<button class='wide'>Text me a code</button></form>")
             return self._send(200, PAGE.format(body=body))
         if path == "/stream":
             if AUTH_MODE != "tailnet" and not self._user():
@@ -164,34 +319,110 @@ class Handler(BaseHTTPRequestHandler):
                                       resp.headers.get("Content-Type", "application/octet-stream"))
             except Exception as exc:  # noqa: BLE001
                 return self._send(502, f"stream unavailable: {exc}", "text/plain")
+        if path == "/api/viewers":
+            if not self._require_user():
+                return
+            return self._json(200, AUTH.viewer_snapshot())
+        if path == "/api/settings":
+            if not self._require_admin():
+                return
+            settings = dict(DEFAULT_SETTINGS)
+            settings.update(AUTH.get_settings())
+            return self._json(200, {"ok": True, "settings": settings})
         if path == "/logout":
-            jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
-            morsel = jar.get(COOKIE)
-            AUTH.revoke(morsel.value if morsel else None)
+            AUTH.leave(self._token())
+            AUTH.revoke(self._token())
             return self._send(302, "", extra={
                 "Location": "/",
                 "Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"})
         if path == "/admin":
-            # Tailnet/local only: the public endpoint must not route /admin.
             if not (self.client_address[0].startswith(("127.", "100."))):
                 return self._send(403, "admin is local-only", "text/plain")
             sessions = AUTH.list_sessions()
             events = AUTH.recent_events(50)
+            snap = AUTH.viewer_snapshot()
+            def masked(phone):
+                return ("…" + phone[-4:]) if phone else ""
             rows = "".join(
-                f"<li>{html.escape(s['name'])} — {html.escape(s['ip'] or '')}</li>"
+                f"<li>{html.escape(s['name'])} ({html.escape(s['role'])}) — "
+                f"{html.escape(masked(s['phone']))}</li>"
                 for s in sessions) or "<li>none</li>"
             ev = "".join(
-                f"<li>{html.escape(e['kind'])} {html.escape(e['phone'] or '')} "
+                f"<li>{html.escape(e['kind'])} {html.escape(masked(e['phone']))} "
                 f"{html.escape(e['detail'] or '')}</li>" for e in events)
             return self._send(200, PAGE.format(
-                body=f"<h1>Admin</h1><p>Active sessions:</p><ul>{rows}</ul>"
+                body=f"<h1>Admin</h1><p>Viewing now: {snap['active_count']} · "
+                     f"Total visits: {snap['total_visits']}</p>"
+                     f"<p>Active sessions:</p><ul>{rows}</ul>"
                      f"<p>Recent events:</p><ul>{ev}</ul>"))
         return self._send(404, "not found", "text/plain")
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if AUTH_MODE == "tailnet" and path in ("/request-code", "/verify"):
+        if AUTH_MODE == "tailnet" and path in (
+                "/request-code", "/verify", "/api/presence", "/api/leave",
+                "/api/control", "/api/settings"):
             return self._send(404, "SMS login disabled (tailnet mode)", "text/plain")
+        if path == "/api/presence":
+            self._json_body()
+            if not self._require_user():
+                return
+            snap = AUTH.heartbeat(self._token(), self._ip(),
+                                  self.headers.get("User-Agent", ""))
+            return self._json(200, snap)
+        if path == "/api/leave":
+            self._json_body()
+            if not self._require_user():
+                return
+            AUTH.leave(self._token())
+            return self._json(200, {"ok": True})
+        if path == "/api/control":
+            data = self._json_body()
+            user = self._require_admin()
+            if not user:
+                return
+            action = str(data.get("action", ""))
+            if action not in CONTROL_ACTIONS:
+                return self._json(400, {"ok": False, "error": "unknown control action"})
+            AUTH.audit("control", user["phone"], self._ip(), action)
+            if not CONTROL_URL:
+                return self._json(503, {
+                    "ok": False,
+                    "error": "Admin control accepted, but the camera is not "
+                             "wired up yet, so nothing moved."})
+            try:
+                req = urllib.request.Request(
+                    CONTROL_URL, data=json.dumps({"action": action}).encode(),
+                    headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    if resp.status not in (200, 201, 202, 204):
+                        raise RuntimeError(f"control service returned {resp.status}")
+            except Exception as exc:  # noqa: BLE001
+                AUTH.audit("control_failed", user["phone"], self._ip(), str(exc))
+                return self._json(502, {"ok": False,
+                                        "error": f"Camera control failed: {exc}"})
+            return self._json(200, {"ok": True, "message": f"Camera: {action} sent."})
+        if path == "/api/settings":
+            data = self._json_body()
+            user = self._require_admin()
+            if not user:
+                return
+            updates = {}
+            for key, choices in SETTING_CHOICES.items():
+                if key in data:
+                    value = str(data[key]).strip().lower()
+                    if value not in choices:
+                        return self._json(400, {"ok": False,
+                                                "error": f"invalid {key}"})
+                    updates[key] = value
+            if not updates:
+                return self._json(400, {"ok": False, "error": "no settings supplied"})
+            settings = dict(DEFAULT_SETTINGS)
+            settings.update(AUTH.set_settings(updates, user["name"]))
+            AUTH.audit("settings_changed", user["phone"], self._ip(),
+                       ",".join(sorted(updates)))
+            return self._json(200, {"ok": True, "settings": settings,
+                                    "message": "Settings saved."})
         form = self._form()
         if path == "/request-code":
             phone = form.get("phone", "")
@@ -201,14 +432,13 @@ class Handler(BaseHTTPRequestHandler):
                     send_sms(normalize_phone(phone), code)
                 except Exception as exc:  # noqa: BLE001
                     AUTH.audit("sms_send_failed", normalize_phone(phone), self._ip(), str(exc))
-            # Generic response either way: never reveal allowlist membership.
             body = ("<h1>Check your texts</h1><p>If that number is on the list, "
                     "a code is on its way.</p>"
                     "<form method='post' action='/verify'>"
                     f"<input name='phone' type='tel' value='{html.escape(phone)}' required>"
                     "<input name='code' inputmode='numeric' autocomplete='one-time-code' "
                     "placeholder='6-digit code' required>"
-                    "<button>Sign in</button></form>")
+                    "<button class='wide'>Sign in</button></form>")
             return self._send(200, PAGE.format(body=body))
         if path == "/verify":
             token = AUTH.verify_code(form.get("phone", ""), form.get("code", ""),

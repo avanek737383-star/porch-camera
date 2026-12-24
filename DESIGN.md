@@ -1,6 +1,19 @@
 # Porch Camera — Design
 Dec 21, 2026.
 
+## Decision update (Dec 23, 2026): SMS portal back, roles + viewer counter
+Andrew re-enabled the SMS portal for the family with least-privilege
+roles: Dad, Mom, Nathan, Austin, and Andrew's Google Voice number are
+view-only; only Andrew's cell profile is admin and may pan the camera
+or change settings. That split is enforced server-side on every
+control/settings request, so multiple people on the feed cannot fight
+over the camera. The page carries a live people counter; tapping it
+shows named viewers and viewing-since times, a persistent total visit
+count, and a recent-visit log (names/times only). Real phone numbers
+stay in the server env file, never in the repo or writeups. The service
+remains localhost behind the existing Tailscale Serve route; no new
+public endpoint was opened for this change.
+
 ## Decision update (Dec 21, 2026, 8:22 PM EST): tailnet-only, SMS dormant
 Andrew chose tailnet-only simplicity over the public SMS-login page.
 The SMS login was built and proven live Dec 21, 2026 (real code texted,

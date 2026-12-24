@@ -1,4 +1,5 @@
 porch.env
+porch.env.bak*
 *.db
 __pycache__/
 server.log
