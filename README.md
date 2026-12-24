@@ -123,3 +123,39 @@ quirks handled: service path /onvif/service, no Zoom element in pan
 moves (it faults), PT1S timeout, and HomeSupported=false so home is
 an absolute move to center. The camera has no ONVIF zoom; zoom
 buttons honestly report that instead of pretending.
+
+## Event recordings + sensitivity (v0.4.0, Dec 24, 2026)
+
+False motion alerts traced to the camera itself: the portal never
+sent alerts, and its motion_alerts setting was only persisted, not
+wired to the camera. Fixes, in layers:
+
+- ONVIF CellMotion sensitivity lowered medium -> low on the camera
+  (ModifyAnalyticsModules, verified by readback; profile backup kept
+  on the NUC). MinCount/AlarmOnDelay ModifyRules was accepted but
+  did not stick on readback, so it is not claimed.
+- New porch-recorder OpenRC service (recorder/recorder.py): ONVIF
+  PullPoint events, person-first. PeopleDetector triggers a clip
+  immediately; generic motion only triggers after 10s sustained, so
+  brief flicker/shadow/passing-car motion records nothing. A 5s
+  segment ring buffer on the NUC gives 20s pre-buffer; recording
+  continues while person/motion is present plus 30s post-buffer,
+  minimum 45s, capped at 10 minutes per clip (a new clip starts if
+  activity continues past the cap).
+- Clips: HD 1080p video-only (audio track stripped at go2rtc and
+  -an in ffmpeg, verified video-only on save; no Tapo cloud, no
+  microSD, Record Sound stays off) to ONETB
+  "Porch Camera Recordings/YYYY-MM-DD/YYYYMMDD-HHMMSS-person|motion.mp4".
+  If ONETB is unmounted clips wait in recorder/clips-pending and
+  move over when it returns.
+- Retention: auto-delete after 30 days, plus oldest-first whenever
+  the folder exceeds 50 GB. Only that folder is ever pruned.
+  Math: HD stream ~1.14 Mbps, so a typical 90s clip is ~13 MB;
+  even 20 clips/day is ~260 MB/day, ~8 GB per 30 days -- the cap
+  is a backstop, not the norm. Continuous recording would have
+  been ~12 GB/day for comparison.
+- Tapo app push alerts are still the camera/app side: in the app,
+  Detection -> Person Detection on, Motion Detection off (or Low),
+  Baby Crying off, and a Detection Zone over the porch/driveway
+  excluding street/trees. The NUC recorder cannot change app push
+  settings; the ONVIF sensitivity drop should already quiet them.

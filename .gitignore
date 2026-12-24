@@ -11,3 +11,9 @@ go2rtc/*.log
 .tailnet-session
 
 *.log
+recorder/ring/
+recorder/clip-parts/
+recorder/clips-pending/
+recorder/status.json
+recorder/ffmpeg.pid
+onvif-profiles-backup-*.xml

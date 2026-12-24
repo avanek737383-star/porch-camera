@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+name="Porch Camera Recorder"
+description="Person-triggered porch clips to ONETB (video-only, 30d/50GB retention)"
+command="/usr/bin/python3"
+command_args="-u /home/avanek/porch-camera/recorder/recorder.py"
+command_user="avanek:avanek"
+directory="/home/avanek/porch-camera/recorder"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=10
+respawn_period=60
+output_log="/home/avanek/porch-camera/recorder/recorder.log"
+error_log="/home/avanek/porch-camera/recorder/recorder-error.log"
+
+depend() {
+    need net
+    after porch-go2rtc
+}
