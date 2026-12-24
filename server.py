@@ -207,7 +207,11 @@ grid-template-rows:minmax(0,1fr)}}
 @media(max-width:999px){{
 .admin-shell .stage{{grid-template-rows:minmax(0,1fr) auto}}}}
 @media(max-width:700px) and (orientation:portrait){{
-body:has(.viewer-shell){{padding:4.75rem .6rem .6rem}}
+/* Hub Awake/X pills float over the top-right (safe-area + 52px);
+   4.75rem left the viewer-count button underneath them (Dec 24
+   screenshot). Reserve the full pill row so title + count sit
+   clear below it in portrait; landscape reserves right instead. */
+body:has(.viewer-shell){{padding:max(7rem,calc(env(safe-area-inset-top) + 4.75rem)) .6rem .6rem}}
 .card:has(.viewer-shell){{width:100%;padding:.8rem .8rem 1rem}}
 .viewer-shell h1{{font-size:1.2rem}}
 .viewer-shell .topbar{{flex-wrap:nowrap}}

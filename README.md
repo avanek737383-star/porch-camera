@@ -1,5 +1,12 @@
 # Porch Camera
 
+## v0.4.4 (Dec 24, 2026)
+
+Mobile portrait header clears the Service Launcher Awake/X pills:
+the signed-in page reserves the full floating pill row at the top,
+so the title and viewer-count button are no longer covered.
+Landscape keeps its right-side pill reserve from v0.4.3.
+
 A subscription-free porch camera page for family. Access is an
 allowlist SMS-code login with least-privilege roles: family members are
 view-only, and only the admin profile may pan the camera or change

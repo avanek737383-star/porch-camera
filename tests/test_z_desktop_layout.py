@@ -27,6 +27,9 @@ class TestDesktopLayout(unittest.TestCase):
         # Portrait mobile keeps hub clearance at the top.
         self.assertIn(
             "@media(max-width:700px) and (orientation:portrait)", page)
+        # Portrait header clears hub Awake/X pills (v0.4.4).
+        self.assertIn("max(7rem,calc(env(safe-area-inset-top)", page)
+        self.assertNotIn("padding:4.75rem .6rem", page)
         # Login card keeps its narrow width.
         self.assertIn("max-width:34rem", page)
 
