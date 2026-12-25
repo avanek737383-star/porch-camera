@@ -189,8 +189,13 @@ width:min(100%,calc((100dvh - 6.75rem)*16/9 + 2rem))}}
 grid-template-rows:minmax(0,1fr);gap:1rem;align-items:stretch;
 flex:1 1 auto;min-height:0}}
 .feed-wrap{{min-width:0;min-height:0;height:100%;display:flex;flex-direction:column}}
-.viewer-shell .feed{{flex:1 1 auto;min-height:0;width:100%;height:100%;
-object-fit:contain;object-position:center}}
+.feed-viewport{{flex:1 1 auto;min-height:0;min-width:0;overflow:hidden;
+border-radius:12px;position:relative;background:#000;touch-action:none}}
+.viewer-shell .feed{{width:100%;height:100%;
+object-fit:contain;object-position:center;transform-origin:center;
+transition:transform .25s ease}}
+.feed-viewport.zoomed .feed{{cursor:grab}}
+.feed-viewport.dragging .feed{{cursor:grabbing;transition:none}}
 .viewer-shell .stub{{flex:1 1 auto;display:flex;align-items:center;justify-content:center}}
 .feed-foot{{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.45rem;flex:0 0 auto}}
 .feed-foot p{{margin:0}}
@@ -306,10 +311,72 @@ async function postJson(url,data){
   statusEl.textContent=body.message||body.error||('Request finished ('+r.status+').');
 }
 const directional=new Set(['pan_left','pan_right','pan_up','pan_down']);
+// Digital zoom: this Tapo has no optical/ONVIF zoom, so +/- Zoom
+// scale the video itself (1x-4x) instead of asking the camera.
+// Drag the zoomed video to look around; Home resets to 1x.
+const feedViewport=document.querySelector('.feed-viewport');
+const feedEls=[document.getElementById('feedVideo'),
+  document.getElementById('feedMjpeg')].filter(Boolean);
+let zoomLevel=1,zoomX=0,zoomY=0;
+function clampZoomPan(){
+  if(!feedViewport)return;
+  const r=feedViewport.getBoundingClientRect();
+  const mx=Math.max(0,(zoomLevel-1)*r.width/2);
+  const my=Math.max(0,(zoomLevel-1)*r.height/2);
+  zoomX=Math.min(mx,Math.max(-mx,zoomX));
+  zoomY=Math.min(my,Math.max(-my,zoomY));
+}
+function applyZoom(announce){
+  clampZoomPan();
+  const t='translate('+zoomX+'px,'+zoomY+'px) scale('+zoomLevel+')';
+  feedEls.forEach(el=>{el.style.transform=t;});
+  if(feedViewport)feedViewport.classList.toggle('zoomed',zoomLevel>1);
+  if(announce){
+    statusEl.textContent=zoomLevel>1
+      ?('Digital zoom '+zoomLevel.toFixed(2).replace(/0+$/,'').replace(/\\.$/,'')+
+        '\u00d7 \u2014 drag the video to look around.')
+      :'Digital zoom off (1\u00d7) \u2014 whole frame visible.';
+  }
+}
+function setZoom(next){
+  zoomLevel=Math.min(4,Math.max(1,next));
+  if(zoomLevel===1){zoomX=0;zoomY=0;}
+  applyZoom(true);
+}
+if(feedViewport){
+  let drag=null;
+  feedViewport.addEventListener('pointerdown',ev=>{
+    if(zoomLevel<=1)return;
+    drag={id:ev.pointerId,x:ev.clientX,y:ev.clientY,zx:zoomX,zy:zoomY};
+    try{feedViewport.setPointerCapture(ev.pointerId);}catch(e){}
+    feedViewport.classList.add('dragging');
+  });
+  feedViewport.addEventListener('pointermove',ev=>{
+    if(!drag||ev.pointerId!==drag.id)return;
+    zoomX=drag.zx+(ev.clientX-drag.x);
+    zoomY=drag.zy+(ev.clientY-drag.y);
+    applyZoom(false);
+  });
+  const endDrag=ev=>{
+    if(drag&&ev.pointerId===drag.id){
+      drag=null;feedViewport.classList.remove('dragging');}
+  };
+  feedViewport.addEventListener('pointerup',endDrag);
+  feedViewport.addEventListener('pointercancel',endDrag);
+  feedViewport.addEventListener('dblclick',()=>{
+    setZoom(zoomLevel>1?1:2);});
+  window.addEventListener('resize',()=>applyZoom(false));
+}
 document.querySelectorAll('[data-action]').forEach(btn=>{
   const action=btn.dataset.action;
+  if(action==='zoom_in'||action==='zoom_out'){
+    btn.addEventListener('click',()=>{
+      setZoom(zoomLevel*(action==='zoom_in'?1.5:1/1.5));});
+    return;
+  }
   if(!directional.has(action)){
     btn.addEventListener('click',()=>{
+      if(action==='pan_home'&&zoomLevel!==1){zoomLevel=1;zoomX=0;zoomY=0;applyZoom(false);}
       statusEl.textContent='Sending '+btn.textContent.trim()+'…';
       postJson('/api/control',{action,mode:'nudge'});});
     return;
@@ -544,10 +611,10 @@ def feed_html(public=False):
         # Pure H.264 video element first (WebRTC tailnet / HLS public),
         # MJPEG <img> only as the fallback the script reveals on failure.
         rtc = "0" if public else "1"
-        return ("<div class='feed-wrap'>"
+        return ("<div class='feed-wrap'><div class='feed-viewport'>"
                 "<video class='feed' id='feedVideo' data-webrtc='" + rtc + "' "
                 "autoplay muted playsinline aria-label='Porch camera video'></video>"
-                "<img class='feed' id='feedMjpeg' hidden alt=''>"
+                "<img class='feed' id='feedMjpeg' hidden alt=''></div>"
                 "<div class='feed-foot'><p class='muted' id='feedMode' "
                 "role='status'>Connecting live video…</p></div></div>"
                 + VIDEO_JS)

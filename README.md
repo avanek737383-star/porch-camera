@@ -1,5 +1,15 @@
 # Porch Camera
 
+## v0.4.5 (Dec 24, 2026)
+
+Admin +/- Zoom buttons actually zoom now. The Tapo C206 has no
+optical/ONVIF zoom, so the buttons used to only report that error.
+They now drive digital zoom on the video itself (1x-4x in 1.5x
+steps, clipped to the feed frame): drag the zoomed video to look
+around, double-click toggles 1x/2x, and Home resets to 1x along
+with recentering the camera. Pan/tilt/home still go to the camera
+over ONVIF as before.
+
 ## v0.4.4 (Dec 24, 2026)
 
 Mobile portrait header clears the Service Launcher Awake/X pills:
@@ -128,8 +138,8 @@ camera account from go2rtc/camera.env at request time, so password
 rotation needs no restart and credentials are never logged. Tapo
 quirks handled: service path /onvif/service, no Zoom element in pan
 moves (it faults), PT1S timeout, and HomeSupported=false so home is
-an absolute move to center. The camera has no ONVIF zoom; zoom
-buttons honestly report that instead of pretending.
+an absolute move to center. The camera has no ONVIF zoom; since v0.4.5 the zoom
+buttons drive digital zoom on the video instead (see above).
 
 ## Event recordings + sensitivity (v0.4.0, Dec 24, 2026)
 
